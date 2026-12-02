@@ -31,24 +31,26 @@ When the digests differ, the app also resolves a version and a build time for th
 
 ## Update
 
-Containers on one host are one set. The graph comes from Compose `com.docker.compose.depends_on` (same `com.docker.compose.project` and `com.docker.compose.project.config_files`) and from [`dev.quenary.tugtainer.depends_on`](CUSTOM_LABELS.md). If A depends on B, B starts before A and stops after A. Containers with no dependency are independent.
+Containers on one host are one set. The graph comes from Compose `com.docker.compose.depends_on` (same `com.docker.compose.project` and `com.docker.compose.project.config_files`), from [`dev.quenary.tugtainer.depends_on`](CUSTOM_LABELS.md), and from a shared namespace. `NetworkMode`, `PidMode`, `IpcMode`, or `UTSMode` of `container:<id or name>` depends on that container, including when no depends-on label is set. If A depends on B, B starts before A and stops after A. Containers with no dependency are independent.
 
 ```mermaid
 flowchart TD
-  Graph[Build the graph] --> Filter[Drop hidden and protected containers, and stopped ones by default]
+  Graph[Build the graph] --> Filter[Drop hidden and protected always; drop stopped ones unless they share a namespace]
   Filter --> Upd[Updatable: update available, and auto-update or a manual run]
   Upd --> Aff[Affected: dependents of an updatable container]
   Aff --> Pull[Pull images for updatable containers]
   Pull --> Stop[Stop updatable and affected containers, dependents first]
-  Stop --> Start[Recreate updatable containers and start affected ones, dependencies first]
+  Stop --> Start[Recreate updatable containers, recreate namespace dependents, start the rest]
   Start --> Health{Updatable container healthy?}
   Health -- yes --> Done[Done]
   Health -- no --> Roll[Roll back to the previous image]
 ```
 
-Stopped containers are skipped unless the setting includes them. [Hidden](CUSTOM_LABELS.md) containers never enter the graph. [Protected](CUSTOM_LABELS.md) containers are skipped.
+Stopped containers are skipped unless the setting includes them. A stopped container that shares the network, PID, IPC, or UTS namespace of a container this run recreates is the exception: it is recreated on the same image with the new container id and left stopped.
 
-A scheduled update runs on every enabled host for containers selected for auto-update. A manual update ignores that toggle and still stops and starts dependents. Several selected rows are checked or updated together.
+[Hidden](CUSTOM_LABELS.md) containers never enter the graph. [Protected](CUSTOM_LABELS.md) containers are skipped. The app never stops, starts, or recreates either of them, including when one shares a namespace with a container that is updated. The mode then keeps the old container id. Applying `hidden` or `protected` is what leaves that container behind.
+
+A scheduled update runs on every enabled host for containers selected for auto-update. A manual update ignores that toggle and still stops and starts dependents. A dependent that joins a recreated container's network, PID, IPC, or UTS namespace is recreated on the same image instead of started, and the mode is set to the new container id. One that was selected for an image update, but whose update does not run, is recreated on its current image so the mode still follows the new id. If its recreate config is rejected, that container stays as it is and the container it joins is not removed. Other affected containers are only started. Several selected rows are checked or updated together.
 
 Check and update on the same host run one at a time. Different hosts run in parallel.
 
@@ -61,7 +63,7 @@ Container recreation sends the Engine API create body:
 - All labels, environment variables, mounts, port bindings, device requests, ulimits, and sysctls are preserved faithfully. `HostConfig.DeviceRequests` is copied as-is, including a CDI request (`driver: cdi`), an empty driver from `docker run --gpus`, and several requests on one container. `gpus` remains a lossy fallback for an older agent that does not read `device_requests`.
 - Anonymous volume identities are retained across recreations.
 - Secondary networks are attached before container startup.
-- **Preflight validation**: the new container config and the rollback config are both turned into engine create requests before anything is stopped or removed. That check includes unsupported fields, size and device parsing, healthcheck and mount values, and a per-runtime capability policy. Docker uses the negotiated API (image mounts and `GwPriority` need API 1.48, `Healthcheck.StartInterval` needs API 1.44). Podman uses its engine version, Libpod API, and compat API, and never the Docker 1.43 floor. Docker-only fields fail with a Podman reason. A static MAC address is kept on Podman 5.0 and newer, including the 5.7 (compat API 1.41) and 6.x (compat API 1.44) shapes; an older Podman engine that cannot accept it fails preflight instead of dropping the address. On Docker API 1.43 the primary MAC is sent as `Config.MacAddress`, and a secondary network is connected after create because that API accepts only one network at create. Any failure while preparing that config aborts the container's update, including a parse error that is not a `RuntimePreflightError`. The original container keeps running, and dependents are left running unless another container in the plan is still going to be recreated. The reason is stored on the job result and included in the notification.
+- **Preflight validation**: the new container config and the rollback config are both turned into engine create requests before anything is stopped or removed. That check includes unsupported fields, size and device parsing, healthcheck and mount values, and a per-runtime capability policy. Docker uses the negotiated API (image mounts and `GwPriority` need API 1.48, `Healthcheck.StartInterval` needs API 1.44). Podman uses its engine version, Libpod API, and compat API, and never the Docker 1.43 floor. Docker-only fields fail with a Podman reason. A static MAC address is kept on Podman 5.0 and newer, including the 5.7 (compat API 1.41) and 6.x (compat API 1.44) shapes; an older Podman engine that cannot accept it fails preflight instead of dropping the address. On Docker API 1.43 the primary MAC is sent as `Config.MacAddress`, and a secondary network is connected after create because that API accepts only one network at create. Any failure while preparing that config aborts the container's update, including a parse error that is not a `RuntimePreflightError`. The original container keeps running, and dependents are left running unless another container in the plan is still going to be recreated. A namespace dependent whose config is rejected also keeps the container it joins from being removed. The reason is stored on the job result and included in the notification.
 - Recreation uses the Docker-compatible `POST /containers/create` endpoint on Docker and on Podman. A container that records a cidfile fails preflight and stays running. A container managed by systemd or Quadlet (label or environment `PODMAN_SYSTEMD_UNIT`) also fails preflight before it is stopped; use `podman auto-update` for those units. A Swarm task container (`com.docker.swarm.service.id`) fails preflight before it is stopped; update the Swarm service instead. Env files, label files, a host-env copy, pods, a pull policy, and `systemd` are not engine API fields; a create request that sets them fails before the container is replaced. The same create-request check runs again in the self-update helper before the app container is renamed.
 
 ## Update delay

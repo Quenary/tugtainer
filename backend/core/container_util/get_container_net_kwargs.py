@@ -62,7 +62,11 @@ def get_container_net_kwargs(
     # Possible values: bridge | none | container:<id> | user-defined | host
     NETWORK_MODE = HOST_CONFIG.network_mode
 
-    if NETWORK_SETTINGS.networks:
+    if NETWORK_MODE and NETWORK_MODE.startswith("container:"):
+        # Joining another container is not a network attachment. An endpoint
+        # map must not replace HostConfig.NetworkMode.
+        NETWORKS = [NETWORK_MODE]
+    elif NETWORK_SETTINGS.networks:
         NETWORKS_KEYS = list(NETWORK_SETTINGS.networks.keys())
         # Docker lists attachments sorted by name, which is not necessarily
         # the network the container was created with. NetworkMode holds the

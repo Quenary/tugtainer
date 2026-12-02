@@ -18,6 +18,13 @@ from backend.core.container_util.wait_for_container_healthy import (
 )
 from backend.core.jobs.jobs_results import ContainerJobResult
 from backend.core.jobs.jobs_tracker import HostJobTracker
+from backend.core.jobs.update.namespace_mode import (
+    build_namespace_index,
+    namespace_config_needs_retarget,
+    namespace_dependency_names,
+    remember_recreated_container,
+    retarget_namespace_config,
+)
 from backend.core.jobs.update.update_hooks import get_hooks_map, run_hooks
 from backend.core.jobs.update.update_job_plan_builder import UpdateJobPlan
 from backend.core.jobs.update.update_job_plan_item import UpdateJobPlanItem
@@ -62,7 +69,8 @@ async def execute_update_job(
     tracker: HostJobTracker | None = None,
 ) -> list[ContainerJobResult]:
     logger.info(
-        f"to_update={plan.to_update}, affected={plan.affected}, order={plan.order}"
+        f"to_update={plan.to_update}, affected={plan.affected}, "
+        f"namespace_recreate={plan.namespace_recreate}, order={plan.order}"
     )
     delay: Final = SettingsStorage.get(ESettingKey.REGISTRY_REQ_DELAY)
 
@@ -88,6 +96,26 @@ async def execute_update_job(
         if c.name in plan.to_update or c.name in plan.affected
     ]
     items_map: Final = {item.name: item for item in items}
+    original_ids: dict[str, str | None] = {
+        item.name: getattr(item.container, "id", None) for item in items
+    }
+    recreated_ids: dict[str, str] = {}
+
+    def _remember(item: UpdateJobPlanItem) -> None:
+        remember_recreated_container(
+            recreated_ids,
+            name=item.name,
+            old_id=original_ids.get(item.name),
+            new_id=getattr(item.container, "id", None),
+        )
+
+    async def _create_retargeted(
+        item: UpdateJobPlanItem,
+        config: CreateContainerRequestBodySchema,
+    ) -> None:
+        retarget_namespace_config(config, recreated_ids)
+        item.container = await client.container.create(config)
+        _remember(item)
 
     mismatch = await agent_protocol_error(client)
     if mismatch:
@@ -175,6 +203,89 @@ async def execute_update_job(
                 item.error = str(e)
 
             await asyncio.sleep(jitter(delay))
+        elif item.name in plan.namespace_recreate:
+            # Same image. Inspect it so overrides such as WorkingDir survive.
+            # A prepare error skips the stop and keeps the joined container.
+            _slot(item.name, EJobStatus.PREPARING)
+            local_image = None
+            try:
+                logger.info(f"Getting local image for {item.name}")
+                if item.container.image:
+                    local_image = await client.image.inspect(
+                        InspectImageRequestBodySchema(spec_or_id=item.container.image)
+                    )
+                elif item.image_spec:
+                    local_image = await client.image.inspect(
+                        InspectImageRequestBodySchema(spec_or_id=item.image_spec)
+                    )
+                else:
+                    raise Exception("No image id or image spec specified")
+                item.local_image = local_image
+            except Exception as e:
+                logger.exception(f"Failed to get local image for {item.name}")
+                item.errors.append(e)
+                item.prepare_failed = True
+                item.result = "failed"
+                item.error = str(e)
+            if not item.prepare_failed:
+                try:
+                    logger.info(f"Getting config for {item.name}")
+                    config, network_connects = get_container_config(
+                        item.container,
+                        local_image,
+                        docker_version,
+                    )
+                    capabilities = RuntimeCapabilities.from_version(docker_version)
+                    build_create_request(config, capabilities=capabilities)
+                    item.config = config
+                    item.network_connects = network_connects
+                except Exception as e:
+                    logger.exception(f"Failed to get config for {item.name}")
+                    item.errors.append(e)
+                    item.prepare_failed = True
+                    item.result = "failed"
+                    item.error = str(e)
+
+    # A dependent that shares a namespace and cannot be recreated keeps the
+    # container it joins. Hidden and protected containers are not in the plan.
+    namespace_index = build_namespace_index(containers)
+    namespace_deps = {
+        item.name: namespace_dependency_names(item.container, namespace_index)
+        for item in items
+    }
+    replaceable = plan.to_update | plan.namespace_recreate
+    blocked = {
+        item.name
+        for item in items
+        if item.name in replaceable
+        and (item.prepare_failed or item.config is None)
+        and namespace_deps.get(item.name)
+    }
+    changed = True
+    while changed:
+        changed = False
+        for name in list(blocked):
+            for dep in namespace_deps.get(name, ()):
+                if (
+                    dep in items_map
+                    and dep not in blocked
+                    and (dep in plan.to_update or dep in plan.namespace_recreate)
+                ):
+                    blocked.add(dep)
+                    changed = True
+    for name in blocked:
+        blocked_item = items_map[name]
+        if blocked_item.prepare_failed:
+            continue
+        message = (
+            f"{name} was not recreated because a container sharing its "
+            "namespace could not be recreated"
+        )
+        logger.warning(message)
+        blocked_item.prepare_failed = True
+        blocked_item.result = "failed"
+        blocked_item.errors.append(RuntimeError(message))
+        blocked_item.error = message
 
     def _can_update(item: UpdateJobPlanItem) -> bool:
         return bool(
@@ -266,6 +377,57 @@ async def execute_update_job(
                 )
                 item.errors.append(e)
 
+    async def _recreate_namespace_dependent(item: UpdateJobPlanItem) -> None:
+        """Recreate a dependent so its container: modes follow a new id."""
+        config = item.config
+        if config is None:
+            logger.warning(
+                f"Cannot recreate {item.name} because its config was not prepared"
+            )
+            return
+
+        async def _create_stopped_or_running() -> None:
+            logger.info(f"Recreating {item.name} for a shared namespace...")
+            await _create_retargeted(item, config)
+            await _connect_secondary_networks(item)
+            if not item.was_running:
+                logger.info(
+                    f"{item.name} recreated. It wasn't running before update, continue..."
+                )
+                return
+            logger.info(f"Starting container {item.name}")
+            await client.container.start(item.name)
+            item.container = await client.container.inspect(item.name)
+            healthy, container = await wait_for_container_healthy(
+                client,
+                item.container,
+                plan.healthcheck_timeouts[item.name],
+            )
+            item.container = container
+            if not healthy:
+                raise Exception(f"{item.name} is unhealthy!")
+            logger.info("Container is healthy!")
+
+        try:
+            if await client.container.exists(item.name):
+                item.container = await client.container.inspect(item.name)
+            await disconnect_all_networks(client, item.container, True)
+            logger.info(f"Removing container {item.name}...")
+            await client.container.remove(item.name)
+            await _create_stopped_or_running()
+        except Exception as e:
+            logger.exception(
+                f"Error while recreating {item.name} for a shared namespace. Continue..."
+            )
+            item.errors.append(e)
+            if await client.container.exists(item.name):
+                return
+            try:
+                await _create_stopped_or_running()
+            except Exception as retry_error:
+                logger.exception(f"Retry failed for {item.name}")
+                item.errors.append(retry_error)
+
     # Updating and/or starting containers in order
     # from most dependable to most dependent
     for name in plan.order:
@@ -276,7 +438,15 @@ async def execute_update_job(
             if name in plan.to_update:
                 if not _can_update(item):
                     logger.warning(f"Cannot update {item.name} due to prior errors")
-                    if not item.prepare_failed:
+                    if (
+                        not item.prepare_failed
+                        and item.config is not None
+                        and namespace_config_needs_retarget(item.config, recreated_ids)
+                    ):
+                        # The image update did not run, but a namespace target
+                        # was replaced. Recreate on the current image.
+                        await _recreate_namespace_dependent(item)
+                    elif not item.prepare_failed:
                         try:
                             await _attempt_start_with_health(item)
                         except Exception as e:
@@ -310,7 +480,7 @@ async def execute_update_job(
                     )
 
                     logger.info("Recreating container...")
-                    item.container = await client.container.create(merged_config)
+                    await _create_retargeted(item, merged_config)
                     await _connect_secondary_networks(item)
                     if not item.was_running:
                         logger.info(
@@ -398,7 +568,7 @@ async def execute_update_job(
                     item.errors.append(e)
                 try:
                     logger.warning("Creating container with previous configuration...")
-                    item.container = await client.container.create(config)
+                    await _create_retargeted(item, config)
                     await _connect_secondary_networks(item)
 
                     logger.warning("Starting container...")
@@ -429,8 +599,15 @@ async def execute_update_job(
                     item.errors.append(e)
                     item.result = "failed"
 
-            # Starting non-updatable containers that were stopped for an update.
-            if name in plan.affected and proceeding:
+            # Recreate containers that join a namespace of something this plan
+            # replaced. Starting them would keep the removed container id.
+            if (
+                name in plan.namespace_recreate
+                and proceeding
+                and not item.prepare_failed
+            ):
+                await _recreate_namespace_dependent(item)
+            elif name in plan.affected and proceeding:
                 try:
                     await _attempt_start_with_health(item)
                 except Exception as e:

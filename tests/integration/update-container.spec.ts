@@ -367,3 +367,56 @@ test.describe('update edge cases', () => {
     }
   });
 });
+
+test.describe('update container that shares a namespace', () => {
+  test.setTimeout(240_000);
+
+  test('recreates a dependent whose network mode points at the old container id', async ({
+    authorizedRequest: request,
+  }, testInfo) => {
+    await allowLocalRegistry(request);
+    const host = await getEnabledHost(request);
+    const suffix = `ns-${testInfo.workerIndex}-${testInfo.parallelIndex}`;
+    const parent = await startRegistryContainer({ suffix });
+    const docker = parent.docker;
+    const dependentName = `${parent.name}-client`;
+    try {
+      const alpine = await docker.getImage('alpine:3.20').inspect();
+      const before = await docker.getContainer(parent.name).inspect();
+      const dependent = await docker.createContainer({
+        Image: alpine.Id,
+        name: dependentName,
+        Cmd: ['sleep', 'infinity'],
+        HostConfig: { NetworkMode: `container:${before.Id}` },
+      });
+      await dependent.start();
+      const dependentBefore = await dependent.inspect();
+      expect(dependentBefore.HostConfig.NetworkMode).toBe(
+        `container:${before.Id}`,
+      );
+
+      await replacePublishedTag(docker, 'alpine:3.21', parent.image);
+      await checkAvailable(request, host.id, parent.name, parent.image);
+      const updateRes = await request.post(
+        `/api/containers/update/${host.id}/${parent.name}`,
+      );
+      expect(updateRes.ok(), await updateRes.text()).toBeTruthy();
+      await waitForResult(request, host.id, parent.name, 'updated');
+
+      const after = await docker.getContainer(parent.name).inspect();
+      const dependentAfter = await docker.getContainer(dependentName).inspect();
+      expect(after.State.Running).toBe(true);
+      expect(after.Id).not.toBe(before.Id);
+      expect(after.Image).not.toBe(before.Image);
+      expect(dependentAfter.State.Running).toBe(true);
+      expect(dependentAfter.Id).not.toBe(dependentBefore.Id);
+      expect(dependentAfter.Image).toBe(dependentBefore.Image);
+      expect(dependentAfter.HostConfig.NetworkMode).toBe(
+        `container:${after.Id}`,
+      );
+    } finally {
+      await removeContainerIfExists(docker, dependentName);
+      await parent.cleanup();
+    }
+  });
+});

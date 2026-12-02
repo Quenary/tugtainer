@@ -6,18 +6,25 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from backend.const import TUGTAINER_HIDDEN_LABEL, TUGTAINER_PROTECTED_LABEL
+from backend.core.container_util.container_labels import (
+    get_container_protected_label as real_protected_label,
+)
 from backend.core.jobs.update.update_job_plan_builder import (
     build_update_job_plan,
 )
 from backend.modules.settings.settings_enum import ESettingKey
 from backend.util.now import now
+from shared.runtime.runtime_models import ContainerHostConfig
 
 base_module = "backend.core.jobs.update.update_job_plan_builder"
 
 
 class DummyContainer:
-    def __init__(self, name, labels=None):
+    def __init__(self, name, labels=None, container_id=None, host_config=None):
         self.name = name
+        self.id = container_id
+        self.host_config = host_config
         self.labels = labels or {}
         self.config = SimpleNamespace(labels=labels or {})
 
@@ -236,6 +243,7 @@ async def test_build_update_job_plan(
 
     assert plan.to_update == expected["to_update"]
     assert plan.affected == expected["affected"]
+    assert plan.namespace_recreate == expected.get("namespace_recreate", set())
     assert sorted(plan.order) == sorted(expected["order"])
     assert_topo_order(plan.order, deps)
 
@@ -403,3 +411,278 @@ async def test_build_update_job_plan_respects_auto_update_label(mocker):
         cast(Any, [DummyContainer(name="lbl_false_db_true")]),
     )
     assert "lbl_false_db_true" in manual_plan.to_update
+
+
+PARENT_ID = "959798657c96c5d9a98fbd745e5499a84922a7dd6465728df18c4eb905179120"
+OTHER_ID = "438c98bbb6b74d0e8e0c1a6b9f5e2d7c0a1b3e5f7890abcd1234ef567890abcd"
+
+
+def _host(mode: str | None = None, **modes: str | None) -> ContainerHostConfig:
+    return ContainerHostConfig(
+        network_mode=modes.get("network_mode", mode),
+        pid_mode=modes.get("pid_mode"),
+        ipc_mode=modes.get("ipc_mode"),
+        uts_mode=modes.get("uts_mode"),
+    )
+
+
+def _positions(order: list[str]) -> dict[str, int]:
+    return {name: index for index, name in enumerate(order)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ref",
+    [PARENT_ID, PARENT_ID[:12], "vpn", "/vpn"],
+)
+async def test_namespace_dependent_without_label_is_recreated(mocker, ref: str):
+    vpn = DummyContainer("vpn", container_id=PARENT_ID)
+    client = DummyContainer(
+        "client",
+        container_id=OTHER_ID,
+        host_config=_host(f"container:{ref}"),
+    )
+    _patch_common(
+        mocker,
+        [DummyDB("vpn", True), DummyDB("client", update_available=False)],
+        {"vpn": set(), "client": set()},
+    )
+    host = mocker.Mock()
+    host.id = 1
+
+    plan = await build_update_job_plan(host, cast(Any, [vpn, client]), cast(Any, []))
+
+    assert plan.to_update == {"vpn"}
+    assert plan.affected == {"client"}
+    assert plan.namespace_recreate == {"client"}
+    pos = _positions(plan.order)
+    assert pos["vpn"] < pos["client"]
+
+
+@pytest.mark.asyncio
+async def test_namespace_chain_recreates_each_dependent(mocker):
+    vpn = DummyContainer("vpn", container_id=PARENT_ID)
+    mid = DummyContainer(
+        "mid",
+        container_id=OTHER_ID,
+        host_config=_host(f"container:{PARENT_ID}"),
+    )
+    leaf = DummyContainer(
+        "leaf",
+        host_config=_host(pid_mode="container:mid"),
+    )
+    _patch_common(
+        mocker,
+        [
+            DummyDB("vpn", True),
+            DummyDB("mid", update_available=False),
+            DummyDB("leaf", update_available=False),
+        ],
+        {"vpn": set(), "mid": set(), "leaf": set()},
+    )
+    host = mocker.Mock()
+    host.id = 1
+
+    plan = await build_update_job_plan(host, cast(Any, [leaf, mid, vpn]), cast(Any, []))
+
+    assert plan.to_update == {"vpn"}
+    assert plan.affected == {"mid", "leaf"}
+    assert plan.namespace_recreate == {"mid", "leaf"}
+    pos = _positions(plan.order)
+    assert pos["vpn"] < pos["mid"] < pos["leaf"]
+
+
+@pytest.mark.asyncio
+async def test_label_dependency_is_not_namespace_recreate(mocker):
+    api = DummyContainer("api", container_id=PARENT_ID)
+    fe = DummyContainer("fe", container_id=OTHER_ID)
+    _patch_common(
+        mocker,
+        [DummyDB("api", True), DummyDB("fe", update_available=False)],
+        {"api": set(), "fe": {"api"}},
+    )
+    host = mocker.Mock()
+    host.id = 1
+
+    plan = await build_update_job_plan(host, cast(Any, [api, fe]), cast(Any, []))
+
+    assert plan.affected == {"fe"}
+    assert plan.namespace_recreate == set()
+
+
+@pytest.mark.asyncio
+async def test_namespace_modes_for_different_containers(mocker):
+    net = DummyContainer("net", container_id=PARENT_ID)
+    pid = DummyContainer("pid", container_id=OTHER_ID)
+    child = DummyContainer(
+        "child",
+        host_config=_host(
+            network_mode=f"container:{PARENT_ID}",
+            pid_mode="container:pid",
+            ipc_mode="container:missing",
+            uts_mode="host",
+        ),
+    )
+    _patch_common(
+        mocker,
+        [
+            DummyDB("net", True),
+            DummyDB("pid", update_available=False),
+            DummyDB("child", update_available=False),
+        ],
+        {"net": set(), "pid": set(), "child": set()},
+    )
+    host = mocker.Mock()
+    host.id = 1
+
+    plan = await build_update_job_plan(
+        host, cast(Any, [net, pid, child]), cast(Any, [])
+    )
+
+    assert plan.to_update == {"net"}
+    assert plan.affected == {"child"}
+    assert plan.namespace_recreate == {"child"}
+    assert "pid" not in plan.affected
+    pos = _positions(plan.order)
+    assert pos["net"] < pos["child"]
+    assert pos["pid"] < pos["child"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_namespace_ref_adds_no_edge(mocker):
+    vpn = DummyContainer("vpn", container_id=PARENT_ID)
+    client = DummyContainer(
+        "client",
+        host_config=_host("container:not-on-this-host"),
+    )
+    _patch_common(
+        mocker,
+        [DummyDB("vpn", True), DummyDB("client", update_available=False)],
+        {"vpn": set(), "client": set()},
+    )
+    host = mocker.Mock()
+    host.id = 1
+
+    plan = await build_update_job_plan(host, cast(Any, [vpn, client]), cast(Any, []))
+
+    assert plan.affected == set()
+    assert plan.namespace_recreate == set()
+    assert plan.order == ["vpn"]
+
+
+@pytest.mark.asyncio
+async def test_stopped_namespace_dependent_is_recreated_without_label(mocker):
+    vpn = DummyContainer("vpn", container_id=PARENT_ID)
+    client = DummyContainer(
+        "client",
+        container_id=OTHER_ID,
+        host_config=_host(f"container:{PARENT_ID}"),
+    )
+    worker = DummyContainer("worker")
+    _patch_common(
+        mocker,
+        [
+            DummyDB("vpn", True),
+            DummyDB("client", update_available=False),
+            DummyDB("worker", update_available=False),
+        ],
+        {"vpn": set(), "client": set(), "worker": {"vpn"}},
+        settings={ESettingKey.UPDATE_ONLY_RUNNING: True},
+    )
+    mocker.patch(
+        f"{base_module}.is_running_container",
+        side_effect=lambda container: container.name == "vpn",
+    )
+    host = mocker.Mock()
+    host.id = 1
+
+    plan = await build_update_job_plan(
+        host,
+        cast(Any, [vpn, client, worker]),
+        cast(Any, []),
+    )
+
+    assert plan.to_update == {"vpn"}
+    assert plan.affected == {"client"}
+    assert plan.namespace_recreate == {"client"}
+    assert "worker" not in plan.order
+    pos = _positions(plan.order)
+    assert pos["vpn"] < pos["client"]
+
+
+@pytest.mark.asyncio
+async def test_stopped_namespace_chain_includes_the_outer_dependent(mocker):
+    vpn = DummyContainer("vpn", container_id=PARENT_ID)
+    mid = DummyContainer(
+        "mid",
+        container_id=OTHER_ID,
+        host_config=_host(f"container:{PARENT_ID}"),
+    )
+    leaf = DummyContainer("leaf", host_config=_host(pid_mode="container:mid"))
+    _patch_common(
+        mocker,
+        [
+            DummyDB("vpn", True),
+            DummyDB("mid", update_available=False),
+            DummyDB("leaf", update_available=False),
+        ],
+        {"vpn": set(), "mid": set(), "leaf": set()},
+        settings={ESettingKey.UPDATE_ONLY_RUNNING: True},
+    )
+    mocker.patch(
+        f"{base_module}.is_running_container",
+        side_effect=lambda container: container.name == "vpn",
+    )
+    host = mocker.Mock()
+    host.id = 1
+
+    plan = await build_update_job_plan(
+        host,
+        cast(Any, [leaf, mid, vpn]),
+        cast(Any, []),
+    )
+
+    assert plan.namespace_recreate == {"mid", "leaf"}
+    pos = _positions(plan.order)
+    assert pos["vpn"] < pos["mid"] < pos["leaf"]
+
+
+@pytest.mark.asyncio
+async def test_protected_and_hidden_namespace_dependents_stay_out(mocker):
+    vpn = DummyContainer("vpn", container_id=PARENT_ID)
+    protected = DummyContainer(
+        "protected-client",
+        labels={TUGTAINER_PROTECTED_LABEL: "true"},
+        host_config=_host(f"container:{PARENT_ID}"),
+    )
+    hidden = DummyContainer(
+        "hidden-client",
+        labels={TUGTAINER_HIDDEN_LABEL: "true"},
+        host_config=_host(f"container:{PARENT_ID}"),
+    )
+    _patch_common(
+        mocker,
+        [
+            DummyDB("vpn", True),
+            DummyDB("protected-client", update_available=False),
+            DummyDB("hidden-client", update_available=False),
+        ],
+        {"vpn": set(), "protected-client": set(), "hidden-client": set()},
+    )
+    mocker.patch(
+        f"{base_module}.get_container_protected_label",
+        side_effect=real_protected_label,
+    )
+    host = mocker.Mock()
+    host.id = 1
+
+    plan = await build_update_job_plan(
+        host,
+        cast(Any, [vpn, protected, hidden]),
+        cast(Any, []),
+    )
+
+    assert plan.to_update == {"vpn"}
+    assert plan.affected == set()
+    assert plan.namespace_recreate == set()
+    assert plan.order == ["vpn"]

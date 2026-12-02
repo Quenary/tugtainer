@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, cast
 
 from sqlalchemy import select
@@ -10,6 +10,7 @@ from backend.const import (
 )
 from backend.core.container_util.container_labels import (
     get_container_auto_update_label,
+    get_container_hidden_label,
     get_container_protected_label,
 )
 from backend.core.container_util.get_service_name import get_service_name
@@ -27,6 +28,11 @@ from shared.runtime.runtime_models import (
     ContainerInspectResult,
 )
 
+from .namespace_mode import (
+    build_namespace_index,
+    namespace_dependency_names,
+    namespace_recreate_names,
+)
 from .update_util import (
     get_compose_id,
     get_container_healthcheck_timeout,
@@ -40,6 +46,9 @@ class UpdateJobPlan:
     affected: set[str]
     order: list[str]
     healthcheck_timeouts: dict[str, int]
+    # Dependents recreated (same image) because they join a namespace of a
+    # container this plan recreates. They are also in affected.
+    namespace_recreate: set[str] = field(default_factory=set)
 
 
 async def build_update_job_plan(
@@ -69,16 +78,24 @@ async def build_update_job_plan(
             .all()
         }
 
-    # Filter potentially updatable/affected
-    def _container_can_be_recreated(c: ContainerInspectResult) -> bool:
+    incoming = list(containers)
+
+    # Hidden and protected containers are never stopped or recreated.
+    # A shared namespace that then keeps an old id is the operator's choice.
+    def _untouchable(c: ContainerInspectResult) -> bool:
         labels = c.config.labels if c.config else None
         return (
-            get_container_protected_label(c) is not True
-            and swarm_service_name(labels) is None
-            and (is_running_container(c) or not update_only_running)
+            get_container_protected_label(c) is True
+            or get_container_hidden_label(c) is True
+            or swarm_service_name(labels) is not None
         )
 
-    containers = [c for c in containers if _container_can_be_recreated(c)]
+    def _container_can_be_recreated(c: ContainerInspectResult) -> bool:
+        return not _untouchable(c) and (
+            is_running_container(c) or not update_only_running
+        )
+
+    containers = [c for c in incoming if _container_can_be_recreated(c)]
     manual_for = [c for c in manual_for if _container_can_be_recreated(c)]
 
     to_update: set[str] = set()
@@ -110,6 +127,24 @@ async def build_update_job_plan(
                     continue
             to_update.add(c_name)
 
+    # A stopped container is not updated, but a shared namespace still has to
+    # point at the new id. Protected, hidden, and Swarm containers stay out.
+    namespace_index = build_namespace_index(
+        [c for c in incoming if not _untouchable(c)]
+    )
+    present = {cast(str, c.name) for c in containers}
+    added = True
+    while added:
+        added = False
+        for c in incoming:
+            c_name = cast(str, c.name)
+            if c_name in present or _untouchable(c):
+                continue
+            if namespace_dependency_names(c, namespace_index) & present:
+                containers.append(c)
+                present.add(c_name)
+                added = True
+
     # region Dependency graphs
     compose_service_names: dict[
         str, dict[str, str]
@@ -138,6 +173,13 @@ async def build_update_job_plan(
                 if d_name := neighbors.get(d):
                     depends_on_map[c_name].add(d_name)
 
+    namespace_deps: dict[str, set[str]] = {}
+    for c in containers:
+        c_name = cast(str, c.name)
+        found = namespace_dependency_names(c, namespace_index)
+        namespace_deps[c_name] = found
+        depends_on_map[c_name].update(found)
+
     for name, deps in depends_on_map.items():
         for dep in deps:
             if not isinstance(dependables_map.get(dep), set):
@@ -160,6 +202,7 @@ async def build_update_job_plan(
         for dep in dependables_map.get(node, set()):
             if dep not in affected:
                 queue.append(dep)
+    namespace_recreate = namespace_recreate_names(to_update, namespace_deps)
     # endregion
 
     # region Topological sort
@@ -184,6 +227,7 @@ async def build_update_job_plan(
     all_names = {cast(str, c.name) for c in containers}
     to_update &= all_names
     affected &= all_names
+    namespace_recreate &= all_names
     order = [item for item in order if item in all_names]
     healthcheck_timeouts = {
         c_name: get_container_healthcheck_timeout(host, containers_db.get(c_name))
@@ -195,4 +239,5 @@ async def build_update_job_plan(
         affected=affected,
         order=order,
         healthcheck_timeouts=healthcheck_timeouts,
+        namespace_recreate=namespace_recreate,
     )

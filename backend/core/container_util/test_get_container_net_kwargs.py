@@ -25,6 +25,19 @@ def _container(
 
 # Docker lists attachments sorted by name, so the alphabetically first one
 # is not necessarily the primary network of the container.
+def test_container_network_mode_ignores_endpoint_map():
+    container = _container(
+        networks={"bridge": NetworkInspectResult(aliases=["app"])},
+        network_mode="container:959798657c96",
+    )
+
+    kwargs, connects = get_container_net_kwargs(container)
+
+    assert kwargs["networks"] == ["container:959798657c96"]
+    assert kwargs["publish"] == []
+    assert connects == []
+
+
 def test_primary_network_taken_from_network_mode():
     container = _container(
         networks={
