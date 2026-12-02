@@ -2,6 +2,7 @@ from backend.core.container_util.get_container_net_kwargs import (
     get_container_net_kwargs,
 )
 from shared.runtime.runtime_models import (
+    ContainerConfig,
     ContainerEndpointIPAMConfig,
     ContainerHostConfig,
     ContainerInspectResult,
@@ -133,6 +134,22 @@ def test_secondary_endpoint_links_are_preserved_as_connect_args():
             links=["db:database", "cache:redis"],
         )
     ]
+
+
+def test_hostname_alias_is_not_sent_again():
+    container = _container(
+        networks={
+            "primary": NetworkInspectResult(aliases=["web", "app", "app"]),
+            "extra": NetworkInspectResult(aliases=["alt", "app"]),
+        },
+        network_mode="primary",
+    )
+    container.config = ContainerConfig(hostname="app")
+
+    kwargs, connects = get_container_net_kwargs(container)
+
+    assert kwargs["network_aliases"] == ["web"]
+    assert connects[0].aliases == ["alt"]
 
 
 def test_container_id_aliases_are_not_recreated():

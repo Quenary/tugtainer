@@ -119,10 +119,11 @@ The app and the agent can run without a direct Docker socket mount. The provided
 | Hooks & Exec                | `EXEC=1`, `POST=1`                                                                      |
 | Start, stop, restart, pause | `ALLOW_START=1`, `ALLOW_STOP=1`, `ALLOW_RESTARTS=1`, `ALLOW_PAUSE=1`, `ALLOW_UNPAUSE=1` |
 | Swarm                       | `SERVICES=1`, `TASKS=1`, `NODES=1`, `SWARM=1`, `DISTRIBUTION=1`                         |
+| Podman image healthcheck    | `LIBPOD_IMAGES=1`                                                                       |
 
 `DOCKER_HOST` on the app or the agent points at the proxy, for example `tcp://my-socket-proxy:port`. Supported schemes are `unix://`, `tcp://`, `http://`, and `https://`. `ssh://` is rejected. A non-empty `DOCKER_TLS_VERIFY` turns `tcp://` into HTTPS and verifies the daemon with `ca.pem`, `cert.pem`, and `key.pem`. The directory is `DOCKER_CERT_PATH`, otherwise `DOCKER_CONFIG`, otherwise `~/.docker`. Missing or invalid certificate files fail at connection time. `http://` together with `DOCKER_TLS_VERIFY` is rejected.
 
-The Compose files leave `EXEC` commented out. Uncomment it on a host where update hooks should run. Hooks also need `ALLOW_HOOKS` on the app and `ALLOW_EXEC` on the agent.
+The Compose files leave `EXEC` commented out. Uncomment it on a host where update hooks should run. Hooks also need `ALLOW_HOOKS` on the app and `ALLOW_EXEC` on the agent. They also leave `LIBPOD_IMAGES` commented out. Uncomment it on Podman so image inspect can read the healthcheck.
 
 ## Environment
 

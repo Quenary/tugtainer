@@ -242,6 +242,12 @@ async def execute_update_job(
                         local_image,
                         docker_version,
                     )
+                    # Config.Image is the tag. Podman fills that tag even when
+                    # the container was created from an image id, and the tag
+                    # can move before this recreate. The image id is the image
+                    # the container is running.
+                    if item.container.image:
+                        config.image = item.container.image
                     capabilities = RuntimeCapabilities.from_version(docker_version)
                     build_create_request(config, capabilities=capabilities)
                     item.config = config
@@ -303,6 +309,42 @@ async def execute_update_job(
             and item.merged_config
             and not item.errors
         )
+
+    def _namespace_blockers(name: str, seen: set[str] | None = None) -> list[str]:
+        # Podman refuses to delete a container while a namespace dependent
+        # still exists. Those dependents are removed first and created again
+        # after the new container id exists.
+        seen = set() if seen is None else seen
+        ordered: list[str] = []
+        for other in plan.order:
+            if (
+                other in seen
+                or other in blocked
+                or other not in plan.namespace_recreate
+            ):
+                continue
+            if name not in namespace_deps.get(other, ()):
+                continue
+            seen.add(other)
+            ordered.extend(_namespace_blockers(other, seen))
+            ordered.append(other)
+        return ordered
+
+    async def _remove_existing(name: str) -> None:
+        if not await client.container.exists(name):
+            return
+        existing = await client.container.inspect(name)
+        stored = items_map.get(name)
+        if stored:
+            stored.container = existing
+        await disconnect_all_networks(client, existing, True)
+        logger.info(f"Removing container {name}...")
+        await client.container.remove(name)
+
+    async def _remove_with_namespace_dependents(name: str) -> None:
+        for blocker in _namespace_blockers(name):
+            await _remove_existing(blocker)
+        await _remove_existing(name)
 
     proceeding = [
         other
@@ -419,11 +461,7 @@ async def execute_update_job(
             logger.info("Container is healthy!")
 
         try:
-            if await client.container.exists(item.name):
-                item.container = await client.container.inspect(item.name)
-            await disconnect_all_networks(client, item.container, True)
-            logger.info(f"Removing container {item.name}...")
-            await client.container.remove(item.name)
+            await _remove_existing(item.name)
             await _create_stopped_or_running()
         except Exception as e:
             logger.exception(
@@ -480,8 +518,7 @@ async def execute_update_job(
                         item.container = await client.container.inspect(item.name)
                     await disconnect_all_networks(client, item.container, True)
 
-                    logger.info("Removing container...")
-                    await client.container.remove(item.name)
+                    await _remove_with_namespace_dependents(item.name)
 
                     logger.info("Merging configs")
                     merged_config = (
@@ -533,7 +570,7 @@ async def execute_update_job(
                     await client.container.stop(item.name)
                     item.container = await client.container.inspect(item.name)
                     await disconnect_all_networks(client, item.container, True)
-                    await client.container.remove(item.name)
+                    await _remove_with_namespace_dependents(item.name)
                 except Exception as e:
                     logger.exception(
                         f"Failed to update {item.name}, cleanup before rollback..."
@@ -557,7 +594,7 @@ async def execute_update_job(
                             existing = await client.container.inspect(item.name)
                             item.container = existing
                             await disconnect_all_networks(client, existing, True)
-                            await client.container.remove(name_or_id=item.name)
+                            await _remove_with_namespace_dependents(item.name)
                     except Exception as e:
                         logger.exception("Cleanup error")
                         item.errors.append(e)

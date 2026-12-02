@@ -248,8 +248,15 @@ def _host_config(
     _set(host, "KernelMemory", _bytes(body.kernel_memory))
     if body.cpus is not None:
         host["NanoCpus"] = round(body.cpus * 1_000_000_000)
-    _set(host, "CpuPeriod", body.cpu_period)
-    _set(host, "CpuQuota", body.cpu_quota)
+    # Inspect echoes CpuPeriod and CpuQuota for a NanoCpus limit. Podman
+    # rejects that pair on create. NanoCpus is the limit; Docker still gets both.
+    period = body.cpu_period
+    quota = body.cpu_quota
+    if capabilities.runtime_type == "podman" and body.cpus is not None:
+        period = None
+        quota = None
+    _set(host, "CpuPeriod", period)
+    _set(host, "CpuQuota", quota)
     _set(host, "CpuRealtimePeriod", body.cpu_rt_period)
     _set(host, "CpuRealtimeRuntime", body.cpu_rt_runtime)
     _set(host, "CpuShares", body.cpu_shares)

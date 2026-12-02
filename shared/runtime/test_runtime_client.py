@@ -1053,6 +1053,61 @@ async def test_service_update_requires_version_index(mocker: MockerFixture) -> N
 
 
 @pytest.mark.asyncio
+async def test_podman_image_inspect_copies_libpod_healthcheck(
+    mocker: MockerFixture,
+) -> None:
+    client = RuntimeClient()
+    client._negotiated_api_prefix = "/v1.41"
+    client._runtime_type = "podman"
+    client._libpod_api_version = "4.9.3"
+    health = {
+        "Test": ["CMD", "true"],
+        "Interval": 1_000_000_000,
+        "Timeout": 1_000_000_000,
+        "Retries": 3,
+    }
+    compat = _Response(
+        200,
+        json_body={"Id": "sha256:abc", "Config": {"Cmd": ["/bin/sleep", "infinity"]}},
+    )
+    libpod = _Response(200, json_body={"Healthcheck": health})
+    request = mocker.patch.object(
+        client, "_request", new=AsyncMock(side_effect=[compat, libpod])
+    )
+
+    result = await client.image_inspect("localhost/hc-test:old")
+
+    assert result.config is not None
+    assert result.config.healthcheck is not None
+    assert result.config.healthcheck.test == ["CMD", "true"]
+    assert result.config.healthcheck.interval == 1_000_000_000
+    assert request.await_args_list[1].args == (
+        "GET",
+        "/v4.9.3/libpod/images/localhost/hc-test:old/json",
+    )
+    assert request.await_args_list[1].kwargs["use_api_prefix"] is False
+
+
+@pytest.mark.asyncio
+async def test_docker_image_inspect_leaves_missing_healthcheck(
+    mocker: MockerFixture,
+) -> None:
+    client = RuntimeClient()
+    client._negotiated_api_prefix = "/v1.48"
+    client._runtime_type = "docker"
+    compat = _Response(200, json_body={"Id": "sha256:abc", "Config": {}})
+    request = mocker.patch.object(
+        client, "_request", new=AsyncMock(return_value=compat)
+    )
+
+    result = await client.image_inspect("nginx:1")
+
+    assert result.config is not None
+    assert result.config.healthcheck is None
+    assert request.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_service_update_rejected_on_podman() -> None:
     client = RuntimeClient()
     client._negotiated_api_prefix = "/v1.41"

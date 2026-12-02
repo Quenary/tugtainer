@@ -239,6 +239,33 @@ def test_create_payload_docker_1_44_keeps_mac_on_endpoint() -> None:
     assert endpoint["MacAddress"] == "02:42:ac:14:00:08"
 
 
+def test_podman_keeps_nano_cpus_without_the_derived_quota() -> None:
+    body = _body(cpus=0.5, cpu_period=100_000, cpu_quota=50_000)
+    payload, _ = build_create_request(
+        body,
+        capabilities=RuntimeCapabilities(
+            runtime_type="podman",
+            api_version="1.41",
+            engine_version="4.9.3",
+        ),
+    )
+    host = _host(payload)
+    assert host["NanoCpus"] == 500_000_000
+    assert "CpuPeriod" not in host
+    assert "CpuQuota" not in host
+
+
+def test_docker_keeps_nano_cpus_with_period_and_quota() -> None:
+    payload, _ = build_create_request(
+        _body(cpus=0.5, cpu_period=100_000, cpu_quota=50_000),
+        capabilities=RuntimeCapabilities.docker("1.48"),
+    )
+    host = _host(payload)
+    assert host["NanoCpus"] == 500_000_000
+    assert host["CpuPeriod"] == 100_000
+    assert host["CpuQuota"] == 50_000
+
+
 def test_create_payload_docker_1_43_defers_extra_networks() -> None:
     body = _body(
         networks=["main", "extra", "main"],
