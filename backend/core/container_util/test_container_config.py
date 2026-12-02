@@ -539,6 +539,30 @@ def test_old_podman_mac_fails_preflight_without_dropping_it() -> None:
     assert "Docker API" not in str(exc_info.value)
 
 
+def test_podman_default_gateway_priority_is_not_sent() -> None:
+    from shared.runtime.runtime_models import RuntimeVersion
+
+    container = ContainerInspectResult.model_validate(
+        {
+            "Name": "flaresolverr",
+            "Config": {"Image": "flaresolverr:latest"},
+            "HostConfig": {"NetworkMode": "host"},
+            "NetworkSettings": {"Networks": {"host": {"GwPriority": 0}}},
+        }
+    )
+    ver = RuntimeVersion(
+        runtime_type="podman",
+        api_version="1.41",
+        version="5.5.2",
+        libpod_api_version="5.5.2",
+    )
+
+    schema, connects = get_container_config(container, image=None, docker_version=ver)
+
+    assert schema.gateway_priority is None
+    assert connects == []
+
+
 def test_podman_rejects_docker_only_gw_priority() -> None:
     from shared.runtime.runtime_errors import RuntimePreflightError
     from shared.runtime.runtime_models import (

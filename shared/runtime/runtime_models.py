@@ -559,6 +559,14 @@ class NetworkEndpointSettings(RuntimeBaseModel):
         ),
     )
 
+    @field_validator("gateway_priority", mode="before")
+    @classmethod
+    def unset_default_gateway_priority(cls, value: object) -> object:
+        """0 is the engine default. Podman and Docker 28 always report it."""
+        if value == 0:
+            return None
+        return value
+
 
 class NetworkSettings(RuntimeBaseModel):
     bridge: str | None = Field(
