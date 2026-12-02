@@ -49,10 +49,14 @@ A failed init sets `TUGTAINER_SWARM=0` and does not fail the run.
 (`/run/podman/podman.sock`, or `TUGTAINER_SOCKET` when that is set). The app
 and Playwright still speak the Docker-compatible API. Swarm is not
 initialized. `scripts/enable-podman-rootful.sh` prepares the socket; the
-steps are in `docs/CONTRIBUTING.md`. The run points `DOCKER_CONFIG` at an
-empty directory so Compose does not forward the caller's Docker Hub
-credentials: Podman rejects credential blobs that Docker accepts, and this
-suite pulls public images and its own localhost registries. The caller's
+steps are in `docs/CONTRIBUTING.md`. The run points Compose's `DOCKER_CONFIG`
+at an empty directory so the Podman build does not receive the caller's
+credential blob. The app gets a separate config: the private-registry
+fixture plus the Docker Hub entry from `~/.docker/config.json` when that
+entry exists. Manifest checks and the app's engine pulls then use that
+login. Playwright keeps an empty `DOCKER_CONFIG`, because Podman rejects the
+blob on push. Its Docker Hub pulls read the same file and send that login
+only for Hub images. The temporary file is removed at the end. The caller's
 config file is left in place. The Podman suite and the Docker suite publish
 the same host ports and do not run together.
 

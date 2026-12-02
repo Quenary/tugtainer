@@ -1,6 +1,60 @@
+import { readFileSync } from 'fs';
 import Docker from 'dockerode';
 
 const SOCKET_PATH = process.env.DOCKER_SOCKET ?? '/var/run/docker.sock';
+
+let hubAuthLoaded = false;
+let hubAuth: Docker.AuthConfig | undefined;
+
+/** Docker Hub login from TUGTAINER_REGISTRY_CONFIG, for pulls only. */
+function dockerHubAuth(): Docker.AuthConfig | undefined {
+  if (hubAuthLoaded) {
+    return hubAuth;
+  }
+  hubAuthLoaded = true;
+  const dir = process.env.TUGTAINER_REGISTRY_CONFIG;
+  if (!dir) {
+    return undefined;
+  }
+  try {
+    const data = JSON.parse(readFileSync(`${dir}/config.json`, 'utf8')) as {
+      auths?: Record<string, { auth?: string }>;
+    };
+    const encoded = data.auths?.['https://index.docker.io/v1/']?.auth;
+    if (!encoded) {
+      return undefined;
+    }
+    const decoded = Buffer.from(encoded, 'base64').toString('utf8');
+    const split = decoded.indexOf(':');
+    if (split <= 0) {
+      return undefined;
+    }
+    hubAuth = {
+      username: decoded.slice(0, split),
+      password: decoded.slice(split + 1),
+      serveraddress: 'https://index.docker.io/v1/',
+    };
+    return hubAuth;
+  } catch {
+    return undefined;
+  }
+}
+
+function isDockerHubImage(image: string): boolean {
+  const slash = image.indexOf('/');
+  if (slash === -1) {
+    return true;
+  }
+  const host = image.slice(0, slash).toLowerCase();
+  if (
+    host === 'docker.io' ||
+    host === 'index.docker.io' ||
+    host === 'registry-1.docker.io'
+  ) {
+    return true;
+  }
+  return !host.includes('.') && !host.includes(':') && host !== 'localhost';
+}
 
 export function getDocker(): Docker {
   const host = process.env.DOCKER_HOST;
@@ -36,10 +90,37 @@ export function apiAtLeast(
   return api[0] > major || (api[0] === major && api[1] >= minor);
 }
 
+const BARE_IMAGE_ID = /^[0-9a-f]{64}$/i;
+
+/**
+ * Podman stores `docker.io/library/<name>` where Docker keeps the short name.
+ * `docker.io/<name>` is the same image. Other registries stay unchanged.
+ */
+export function dockerHubRef(ref: string | null | undefined): string {
+  let name = ref ?? '';
+  if (name.startsWith('docker.io/')) {
+    name = name.slice('docker.io/'.length);
+  }
+  if (name.startsWith('library/')) {
+    name = name.slice('library/'.length);
+  }
+  return name;
+}
+
+/** Podman compat rejects a bare 64-hex id. `sha256:` is valid on both engines. */
+export function imageApiRef(id: string): string {
+  const bare = id.startsWith('sha256:') ? id.slice('sha256:'.length) : id;
+  if (BARE_IMAGE_ID.test(bare)) {
+    return `sha256:${bare}`;
+  }
+  return id;
+}
+
 export async function pullImage(docker: Docker, image: string): Promise<void> {
+  const auth = isDockerHubImage(image) ? dockerHubAuth() : undefined;
   try {
     await new Promise<void>((resolve, reject) => {
-      docker.pull(image, {}, (err, stream) => {
+      docker.pull(image, auth ? { authconfig: auth } : {}, (err, stream) => {
         if (err) {
           reject(err);
           return;

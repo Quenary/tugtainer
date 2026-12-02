@@ -2,7 +2,9 @@ import { expect, type APIRequestContext } from '@playwright/test';
 import type Docker from 'dockerode';
 import { test } from '../fixtures/auth-request.fixture';
 import {
+  dockerHubRef,
   getDocker,
+  imageApiRef,
   pullImage,
   removeImageTagIfExists,
 } from '../shared/util/docker.util';
@@ -30,8 +32,14 @@ test.describe('image prune', () => {
       danglingId = await commitLabeled(docker, repo, tag, label, 'first');
       taggedId = await commitLabeled(docker, repo, tag, label, 'second');
       expect(danglingId).not.toBe(taggedId);
-      expect(await imageTags(docker, danglingId)).not.toContain(tagged);
-      expect(await imageTags(docker, taggedId)).toContain(tagged);
+      const danglingTags = (await imageTags(docker, danglingId)).map((tag) =>
+        dockerHubRef(tag),
+      );
+      const taggedTags = (await imageTags(docker, taggedId)).map((tag) =>
+        dockerHubRef(tag),
+      );
+      expect(danglingTags).not.toContain(dockerHubRef(tagged));
+      expect(taggedTags).toContain(dockerHubRef(tagged));
 
       const danglingOnly = await prune(request, host.id, false, label);
       expectPruneText(danglingOnly);
@@ -99,7 +107,7 @@ function expectPruneText(text: string): void {
 }
 
 async function imageTags(docker: Docker, id: string): Promise<string[]> {
-  const info = await docker.getImage(id).inspect();
+  const info = await docker.getImage(imageApiRef(id)).inspect();
   return info.RepoTags ?? [];
 }
 
@@ -107,12 +115,12 @@ async function removeImageIfPresent(docker: Docker, id: string): Promise<void> {
   if (!id) {
     return;
   }
-  await removeImageTagIfExists(docker, id);
+  await removeImageTagIfExists(docker, imageApiRef(id));
 }
 
 async function imageExists(docker: Docker, id: string): Promise<boolean> {
   try {
-    await docker.getImage(id).inspect();
+    await docker.getImage(imageApiRef(id)).inspect();
     return true;
   } catch (err) {
     const statusCode = (err as { statusCode?: number }).statusCode;

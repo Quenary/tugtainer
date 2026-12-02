@@ -72,6 +72,8 @@ npm --prefix tests run test:podman
 
 The Podman suite and the Docker suite publish ports 5000–5002 and 9412, so they do not run at the same time.
 
+Compose receives an empty Docker config, so the Podman build does not get the caller's credential blob. The app receives a separate config: the private-registry fixture plus the Docker Hub entry from `~/.docker/config.json` when that entry exists. Manifest checks and the app's engine pulls then use that login. Playwright keeps an empty `DOCKER_CONFIG`, because Podman rejects the blob on push. Its Docker Hub pulls read the same file and send that login only for Hub images. The file is removed when the run ends.
+
 ## Pull Requests
 
 - Provide a clear description of what was changed and why

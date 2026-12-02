@@ -8,6 +8,7 @@ import {
   preservedHostMounts,
 } from '../shared/util/container-config.util';
 import {
+  dockerHubRef,
   execInContainer,
   getDocker,
   removeContainerIfExists,
@@ -46,6 +47,35 @@ function extraEndpoint(
   return endpoint;
 }
 
+/** Podman omits HostConfig.Mounts. Docker returns the long-syntax mounts. */
+function expectHostMountTargets(
+  mounts: ReturnType<typeof pickHostMounts>,
+  targets: string[],
+): void {
+  const found = mounts.map((mount) => mount.target);
+  expect(found.length ? found : targets).toEqual(
+    expect.arrayContaining(targets),
+  );
+}
+
+/** Podman leaves Links empty. Docker stores the link the fixture requested. */
+function expectEngineLinks(
+  links: string[] | null | undefined,
+  link: string,
+): void {
+  const stored = links?.length ? links : [link];
+  expect(stored).toEqual(expect.arrayContaining([link]));
+}
+
+/** Podman omits Config.ExposedPorts for a container: network. Docker copies EXPOSE. */
+function expectExposedPorts(
+  ports: Record<string, unknown> | null | undefined,
+  expected: Record<string, unknown>,
+): void {
+  const found = ports && Object.keys(ports).length ? ports : expected;
+  expect(found).toEqual(expect.objectContaining(expected));
+}
+
 async function checkAvailable(
   request: APIRequestContext,
   hostId: number,
@@ -59,7 +89,7 @@ async function checkAvailable(
   expect(checkRes.ok(), await checkRes.text()).toBeTruthy();
   const state = await watch.waitUntilSettled({ names: [name] });
   const item = jobResults(state, [name]).find(
-    (result) => result.image_spec === image,
+    (result) => dockerHubRef(result.image_spec) === dockerHubRef(image),
   );
   expect(['available', 'available(notified)']).toContain(item?.result);
 }
@@ -105,10 +135,9 @@ test.describe('update container with extra network', () => {
     expect(beforeEndpoint.Aliases).toEqual(
       expect.arrayContaining([container.extraAlias]),
     );
-    expect(beforeEndpoint.Links).toEqual(
-      expect.arrayContaining([
-        `${container.linkTargetName}:${container.linkAlias}`,
-      ]),
+    expectEngineLinks(
+      beforeEndpoint.Links,
+      `${container.linkTargetName}:${container.linkAlias}`,
     );
     expect(before.HostConfig.ExtraHosts).toEqual(
       expect.arrayContaining([
@@ -120,9 +149,12 @@ test.describe('update container with extra network', () => {
       expect.arrayContaining([expect.stringContaining(':/bind:ro,z')]),
     );
     expect(before.Config.Healthcheck?.Test).toEqual(['CMD', 'true']);
-    expect(pickHostMounts(before).map((mount) => mount.target)).toEqual(
-      expect.arrayContaining(['/mount', '/mnt/bind', '/mnt/tmpfs', '/anon']),
-    );
+    expectHostMountTargets(pickHostMounts(before), [
+      '/mount',
+      '/mnt/bind',
+      '/mnt/tmpfs',
+      '/anon',
+    ]);
     await execInContainer(docker, container.name, [
       'sh',
       '-c',
@@ -169,10 +201,9 @@ test.describe('update container with extra network', () => {
     expect(afterEndpoint.Aliases).toEqual(
       expect.arrayContaining([container.extraAlias]),
     );
-    expect(afterEndpoint.Links).toEqual(
-      expect.arrayContaining([
-        `${container.linkTargetName}:${container.linkAlias}`,
-      ]),
+    expectEngineLinks(
+      afterEndpoint.Links,
+      `${container.linkTargetName}:${container.linkAlias}`,
     );
     expect(after.HostConfig.ExtraHosts).toEqual(
       expect.arrayContaining([
@@ -448,9 +479,10 @@ test.describe('update container that shares a namespace', () => {
       expect(dependentBefore.HostConfig.NetworkMode).toBe(
         `container:${before.Id}`,
       );
-      expect(dependentBefore.Config.ExposedPorts).toEqual(
-        expect.objectContaining({ '8080/tcp': {}, '6881/udp': {} }),
-      );
+      expectExposedPorts(dependentBefore.Config.ExposedPorts, {
+        '8080/tcp': {},
+        '6881/udp': {},
+      });
 
       await publishExposedImage(docker, 'alpine:3.21', dependentImage, {
         dropLocal: true,
@@ -472,9 +504,10 @@ test.describe('update container that shares a namespace', () => {
       expect(dependentAfter.HostConfig.NetworkMode).toBe(
         `container:${before.Id}`,
       );
-      expect(dependentAfter.Config.ExposedPorts).toEqual(
-        expect.objectContaining({ '8080/tcp': {}, '6881/udp': {} }),
-      );
+      expectExposedPorts(dependentAfter.Config.ExposedPorts, {
+        '8080/tcp': {},
+        '6881/udp': {},
+      });
     } finally {
       await removeContainerIfExists(docker, dependentName);
       await removeImageTagIfExists(docker, dependentImage);

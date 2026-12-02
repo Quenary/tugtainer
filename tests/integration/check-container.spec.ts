@@ -3,7 +3,7 @@ import type { ContainerListItem } from '../shared/types/containers.types';
 import { jobResults } from '../shared/types/jobs.types';
 import { test as authTest } from '../fixtures/auth-request.fixture';
 import { test as outdatedAlpineContainerTest } from '../fixtures/outdated-alpine-container.fixture';
-import { getDocker } from '../shared/util/docker.util';
+import { dockerHubRef, getDocker } from '../shared/util/docker.util';
 import { replacePublishedTag } from '../shared/util/registry.util';
 import { getEnabledHost } from './hosts.util';
 import { watchHostJobs } from './progress.util';
@@ -41,10 +41,14 @@ test.describe('check container update availability', () => {
     const results = jobResults(state, names);
     const itemResult =
       results.find(
-        (item) => item.image_spec === outdatedAlpineContainer.image,
+        (item) =>
+          dockerHubRef(item.image_spec) ===
+          dockerHubRef(outdatedAlpineContainer.image),
       ) ?? results[0];
     expect(['available', 'available(notified)']).toContain(itemResult?.result);
-    expect(itemResult?.image_spec).toBe(outdatedAlpineContainer.image);
+    expect(dockerHubRef(itemResult?.image_spec)).toBe(
+      dockerHubRef(outdatedAlpineContainer.image),
+    );
 
     const listRes = await request.get(`/api/containers/${host.id}/list`);
     expect(listRes.ok()).toBeTruthy();
@@ -70,7 +74,9 @@ test.describe('check container update availability', () => {
 
     const state = await watch.waitUntilSettled({ names });
     const itemResult = jobResults(state, names).find(
-      (item) => item.image_spec === outdatedAlpineContainer.image,
+      (item) =>
+        dockerHubRef(item.image_spec) ===
+        dockerHubRef(outdatedAlpineContainer.image),
     );
     expect(['available', 'available(notified)']).toContain(itemResult?.result);
   });

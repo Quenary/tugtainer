@@ -18,6 +18,7 @@ api_port=23754
 app_port=9414
 swarm_inited=0
 podman_docker_config=
+podman_app_config=
 
 host_docker() {
   docker -H unix:///var/run/docker.sock "$@"
@@ -32,7 +33,11 @@ compose_app() {
 }
 
 compose_runner() {
-  docker compose -p tugtainer-tests-runner -f "$tests_dir/docker-compose.test.yml" "$@"
+  local -a files=(-f "$tests_dir/docker-compose.test.yml")
+  if [[ "$engine" == podman ]]; then
+    files+=(-f "$tests_dir/docker-compose.podman-test.yml")
+  fi
+  docker compose -p tugtainer-tests-runner "${files[@]}" "$@"
 }
 
 cleanup() {
@@ -48,6 +53,9 @@ cleanup() {
   fi
   if [[ -n "$podman_docker_config" ]]; then
     rm -rf "$podman_docker_config"
+  fi
+  if [[ -n "$podman_app_config" ]]; then
+    rm -rf "$podman_app_config"
   fi
   exit "$status"
 }
@@ -77,6 +85,45 @@ if [[ "$engine" == podman ]]; then
   podman_docker_config=$(mktemp -d)
   printf '{}\n' >"$podman_docker_config/config.json"
   export DOCKER_CONFIG=$podman_docker_config
+  # Manifest checks use the app's own registry client, not the engine login.
+  # Compose keeps the empty config above: Podman rejects the credential blob
+  # on build. Playwright does not use DOCKER_CONFIG either. It reads this
+  # directory only to authenticate Docker Hub pulls. The app gets the
+  # private-registry fixture plus the caller's Docker Hub entry, when present.
+  podman_app_config=$(mktemp -d)
+  python3 - "$tests_dir/fixtures/private-registry/config.json" \
+    "${HOME}/.docker/config.json" \
+    "$podman_app_config/config.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+fixture, source, dest = sys.argv[1:]
+base = json.loads(Path(fixture).read_text())
+auths = base.setdefault("auths", {})
+hub_key = "https://index.docker.io/v1/"
+found = False
+src = Path(source)
+if src.is_file():
+    data = json.loads(src.read_text())
+    entry = (data.get("auths") or {}).get(hub_key)
+    if (
+        isinstance(entry, dict)
+        and isinstance(entry.get("auth"), str)
+        and entry["auth"].strip()
+    ):
+        auths[hub_key] = {"auth": entry["auth"]}
+        found = True
+Path(dest).write_text(json.dumps(base) + "\n")
+if not found:
+    print(
+        "Docker Hub login was not found; registry checks stay anonymous",
+        file=sys.stderr,
+    )
+PY
+  chmod 600 "$podman_app_config/config.json"
+  export TUGTAINER_APP_DOCKER_CONFIG=$podman_app_config/config.json
+  export TUGTAINER_APP_DOCKER_CONFIG_DIR=$podman_app_config
 fi
 
 if [[ "$engine" == 24 ]]; then
