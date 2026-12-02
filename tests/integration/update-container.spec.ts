@@ -15,6 +15,7 @@ import {
 } from '../shared/util/docker.util';
 import {
   imageName,
+  publishExposedImage,
   publishFailingHealthcheck,
   publishImageHealthcheck,
   replacePublishedTag,
@@ -416,6 +417,64 @@ test.describe('update container that shares a namespace', () => {
       );
     } finally {
       await removeContainerIfExists(docker, dependentName);
+      await parent.cleanup();
+    }
+  });
+
+  test('recreates a namespace container whose image exposes ports', async ({
+    authorizedRequest: request,
+  }, testInfo) => {
+    await allowLocalRegistry(request);
+    const host = await getEnabledHost(request);
+    const suffix = `expose-${testInfo.workerIndex}-${testInfo.parallelIndex}`;
+    const parent = await startRegistryContainer({ suffix });
+    const docker = parent.docker;
+    const dependentName = `${parent.name}-client`;
+    const dependentImage = imageName(`tugtainer-test/${suffix}`, 'app');
+    try {
+      await publishExposedImage(docker, 'alpine:3.20', dependentImage);
+      const before = await docker.getContainer(parent.name).inspect();
+      const dependent = await docker.createContainer({
+        Image: dependentImage,
+        name: dependentName,
+        Cmd: ['sleep', 'infinity'],
+        HostConfig: { NetworkMode: `container:${before.Id}` },
+      });
+      await dependent.start();
+      const dependentBefore = await dependent.inspect();
+      expect(dependentBefore.HostConfig.NetworkMode).toBe(
+        `container:${before.Id}`,
+      );
+      expect(dependentBefore.Config.ExposedPorts).toEqual(
+        expect.objectContaining({ '8080/tcp': {}, '6881/udp': {} }),
+      );
+
+      await publishExposedImage(docker, 'alpine:3.21', dependentImage, {
+        dropLocal: true,
+      });
+      await checkAvailable(request, host.id, dependentName, dependentImage);
+      const updateRes = await request.post(
+        `/api/containers/update/${host.id}/${dependentName}`,
+      );
+      expect(updateRes.ok(), await updateRes.text()).toBeTruthy();
+      await waitForResult(request, host.id, dependentName, 'updated');
+
+      const parentAfter = await docker.getContainer(parent.name).inspect();
+      const dependentAfter = await docker.getContainer(dependentName).inspect();
+      expect(parentAfter.Id).toBe(before.Id);
+      expect(parentAfter.State.Running).toBe(true);
+      expect(dependentAfter.State.Running).toBe(true);
+      expect(dependentAfter.Id).not.toBe(dependentBefore.Id);
+      expect(dependentAfter.Image).not.toBe(dependentBefore.Image);
+      expect(dependentAfter.HostConfig.NetworkMode).toBe(
+        `container:${before.Id}`,
+      );
+      expect(dependentAfter.Config.ExposedPorts).toEqual(
+        expect.objectContaining({ '8080/tcp': {}, '6881/udp': {} }),
+      );
+    } finally {
+      await removeContainerIfExists(docker, dependentName);
+      await removeImageTagIfExists(docker, dependentImage);
       await parent.cleanup();
     }
   });

@@ -32,6 +32,11 @@ def _host(payload: dict) -> dict:
         ({"stop_signal": "SIGTERM"}, {"StopSignal": "SIGTERM"}),
         ({"stop_timeout": 15}, {"StopTimeout": 15}),
         ({"expose": [80, 443]}, {"ExposedPorts": {"80/tcp": {}, "443/tcp": {}}}),
+        ({"expose": "6881/udp"}, {"ExposedPorts": {"6881/udp": {}}}),
+        (
+            {"expose": [80, "6881/udp"]},
+            {"ExposedPorts": {"80/tcp": {}, "6881/udp": {}}},
+        ),
         (
             {"healthcheck": False},
             {"Healthcheck": {"Test": ["NONE"]}},

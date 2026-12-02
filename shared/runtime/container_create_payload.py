@@ -122,14 +122,30 @@ def _env(envs: dict[str, str] | None) -> list[str] | None:
 
 def _exposed_ports(body: CreateContainerRequestBodySchema) -> dict[str, dict]:
     ports: dict[str, dict] = {}
-    expose = body.expose
-    numbers = [expose] if isinstance(expose, int) else (expose or [])
-    for number in numbers:
-        ports[f"{number}/tcp"] = {}
+    for item in _expose_items(body.expose):
+        ports[_expose_key(item)] = {}
     for mapping in body.publish or []:
         _, _, container_port, proto = _parse_port(mapping)
         ports[f"{container_port}/{proto}"] = {}
     return ports
+
+
+def _expose_items(expose: int | str | list[int | str] | None) -> list[int | str]:
+    if expose is None:
+        return []
+    if isinstance(expose, (int, str)):
+        return [expose]
+    return list(expose)
+
+
+def _expose_key(item: int | str) -> str:
+    """Map one expose entry to an Engine API port key. An int is TCP."""
+    if isinstance(item, int):
+        return f"{item}/tcp"
+    text = item.strip()
+    if "/" not in text:
+        return f"{text}/tcp"
+    return text
 
 
 _HEALTH_INT_FIELDS: tuple[tuple[str, str], ...] = (

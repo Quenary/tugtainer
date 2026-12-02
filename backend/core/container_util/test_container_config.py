@@ -818,6 +818,110 @@ def test_device_requests_round_trip_into_engine_create_body(
     assert payload["HostConfig"]["DeviceRequests"] == expected_engine
 
 
+def test_container_network_mode_omits_exposed_ports():
+    from shared.runtime.container_create_payload import build_create_request
+    from shared.runtime.runtime_models import PortBinding
+
+    ports: dict[str, dict[str, object]] = {
+        "8080/tcp": {},
+        "6881/udp": {},
+        "9090/tcp": {},
+    }
+    container = ContainerInspectResult(
+        name="qbittorrent",
+        config=ContainerConfig(image="qbittorrent:1", exposed_ports=ports),
+        host_config=ContainerHostConfig(
+            network_mode="container:abc123",
+            port_bindings={"8080/tcp": [PortBinding(host_ip="", host_port="8080")]},
+            publish_all_ports=True,
+        ),
+    )
+    image = ImageInspectResult(
+        config=ContainerConfig(exposed_ports={"8080/tcp": {}, "6881/udp": {}})
+    )
+
+    schema, _ = get_container_config(container, image=image, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.expose is None
+    assert schema.publish in (None, [])
+    assert schema.publish_all is not True
+    assert "ExposedPorts" not in payload
+    host = payload["HostConfig"]
+    assert "PortBindings" not in host
+    assert host.get("PublishAllPorts") is not True
+    assert host["NetworkMode"] == "container:abc123"
+
+
+@pytest.mark.parametrize("mode", ["host", "none"])
+def test_host_and_none_keep_operator_expose(mode: str):
+    from shared.runtime.container_create_payload import build_create_request
+    from shared.runtime.runtime_models import PortBinding
+
+    container = ContainerInspectResult(
+        name="app",
+        config=ContainerConfig(
+            image="app:1",
+            exposed_ports={"8080/tcp": {}, "9090/tcp": {}, "9/udp": {}},
+        ),
+        host_config=ContainerHostConfig(
+            network_mode=mode,
+            port_bindings={"8080/tcp": [PortBinding(host_ip="", host_port="8080")]},
+            publish_all_ports=True,
+        ),
+    )
+    image = ImageInspectResult(config=ContainerConfig(exposed_ports={"8080/tcp": {}}))
+
+    schema, _ = get_container_config(container, image=image, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.expose == [9090, "9/udp"]
+    assert payload["ExposedPorts"] == {"9090/tcp": {}, "9/udp": {}}
+    host = payload["HostConfig"]
+    assert "PortBindings" not in host
+    assert host.get("PublishAllPorts") is not True
+    assert host["NetworkMode"] == mode
+
+
+def test_image_expose_is_left_for_the_new_image_user_udp_stays():
+    from shared.runtime.container_create_payload import build_create_request
+
+    container = ContainerInspectResult(
+        name="app",
+        config=ContainerConfig(
+            image="app:1",
+            exposed_ports={"80/tcp": {}, "9/udp": {}},
+        ),
+        host_config=ContainerHostConfig(network_mode="bridge"),
+    )
+    image = ImageInspectResult(config=ContainerConfig(exposed_ports={"80/tcp": {}}))
+
+    schema, _ = get_container_config(container, image=image, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.expose == ["9/udp"]
+    assert payload["ExposedPorts"] == {"9/udp": {}}
+
+
+def test_expose_without_image_keeps_inspect_ports():
+    from shared.runtime.container_create_payload import build_create_request
+
+    container = ContainerInspectResult(
+        name="app",
+        config=ContainerConfig(
+            image="app:1",
+            exposed_ports={"80/tcp": {}, "9/udp": {}},
+        ),
+        host_config=ContainerHostConfig(network_mode="bridge"),
+    )
+
+    schema, _ = get_container_config(container, image=None, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.expose == [80, "9/udp"]
+    assert payload["ExposedPorts"] == {"80/tcp": {}, "9/udp": {}}
+
+
 def test_anonymous_volume_identity_preserved():
     container = ContainerInspectResult(
         name="db-container",
