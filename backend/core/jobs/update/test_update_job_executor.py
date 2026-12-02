@@ -76,7 +76,57 @@ async def test_pre_update_hook_failure_skips_stop(mocker: MockerFixture) -> None
     )
 
     client.container.stop.assert_not_called()
-    assert results[0].result is None
+    assert results[0].result == "failed"
+    assert results[0].error == "hook failed"
+
+
+@pytest.mark.asyncio
+async def test_image_pull_failure_is_recorded(mocker: MockerFixture) -> None:
+    container = SimpleNamespace(
+        name="web",
+        image="sha256:local",
+        config=SimpleNamespace(image="nginx:latest"),
+        state=SimpleNamespace(status="running", health=None),
+    )
+    client = MagicMock()
+    client.image.inspect = AsyncMock(return_value=MagicMock(id="sha256:local"))
+    client.image.pull = AsyncMock(side_effect=RuntimeError("pull failed"))
+    client.container.inspect = AsyncMock(return_value=container)
+    client.container.stop = AsyncMock()
+    client.container.start = AsyncMock()
+    client.container.exists = AsyncMock(return_value=True)
+    client.public.version = AsyncMock(
+        return_value=AgentProtocol(version="dev", protocol=2)
+    )
+
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=0)
+    mocker.patch(f"{base_module}.asyncio.sleep", new=AsyncMock())
+    mocker.patch(f"{base_module}.Config.ALLOW_HOOKS", False)
+    mocker.patch(
+        f"{base_module}.get_container_config",
+        return_value=(MagicMock(), []),
+    )
+    mocker.patch(
+        f"{base_module}.update_containers_data_after_execution",
+        new=AsyncMock(),
+    )
+
+    plan = UpdateJobPlan(
+        to_update={"web"},
+        affected=set(),
+        order=["web"],
+        healthcheck_timeouts={"web": 1},
+    )
+    results = await execute_update_job(
+        client,
+        SimpleNamespace(id=1, name="host"),  # type: ignore[arg-type]
+        [container],  # type: ignore[list-item]
+        plan,
+        docker_version=None,
+    )
+
+    assert results[0].result == "failed"
+    assert results[0].error == "pull failed"
 
 
 def _running(name: str) -> SimpleNamespace:
@@ -553,7 +603,8 @@ async def test_failed_image_update_still_retargets_shared_namespace(
     assert [body.name for body in created] == ["vpn", "client"]
     assert created[1].networks == [f"container:{NEW_ID}"]
     client_result = next(result for result in results if result.name == "client")
-    assert client_result.result is None
+    assert client_result.result == "failed"
+    assert client_result.error == "registry down"
     removed = [call.args[0] for call in runtime.container.remove.await_args_list]
     assert removed == ["vpn", "client"]
 

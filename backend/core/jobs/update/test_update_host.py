@@ -5,6 +5,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from backend.const import TUGTAINER_HIDDEN_LABEL
+from backend.core.jobs.jobs_results import ContainerJobOutcome, ContainerJobResult
 from backend.core.jobs.update.update_host import run_update_host_job
 from shared.runtime.runtime_models import (
     ContainerConfig,
@@ -35,7 +36,7 @@ async def test_run_update_host_job_skips_hidden(mocker: MockerFixture):
         return SimpleNamespace()
 
     mocker.patch(f"{base_module}.build_update_job_plan", side_effect=fake_plan)
-    mocker.patch(f"{base_module}.execute_update_job", AsyncMock())
+    mocker.patch(f"{base_module}.execute_update_job", AsyncMock(return_value=[]))
 
     ok = await run_update_host_job(
         host,  # type: ignore[arg-type]
@@ -46,3 +47,49 @@ async def test_run_update_host_job_skips_hidden(mocker: MockerFixture):
     assert ok is True
     assert seen["containers"] == ["visible"]
     assert seen["manual"] == ["visible"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("container_name", "outcome", "expected"),
+    [
+        ("web", "failed", False),
+        ("web", None, False),
+        ("web", "updated", True),
+        ("web", "rolled_back", True),
+        ("sidecar", "failed", True),
+    ],
+)
+async def test_run_update_host_job_follows_selected_container_result(
+    mocker: MockerFixture,
+    container_name: str,
+    outcome: ContainerJobOutcome,
+    expected: bool,
+) -> None:
+    host = SimpleNamespace(id=1, name="host", prune=False)
+    client = MagicMock()
+    client.common.version = AsyncMock(return_value=None)
+    client.container.list = AsyncMock(return_value=[])
+    mocker.patch(
+        f"{base_module}.build_update_job_plan",
+        AsyncMock(return_value=SimpleNamespace(to_update={"web"})),
+    )
+    mocker.patch(
+        f"{base_module}.execute_update_job",
+        AsyncMock(
+            return_value=[
+                ContainerJobResult(
+                    container=ContainerInspectResult(name=container_name),
+                    result=outcome,
+                )
+            ]
+        ),
+    )
+
+    ok = await run_update_host_job(
+        host,  # type: ignore[arg-type]
+        client,
+        manual=True,
+    )
+
+    assert ok is expected

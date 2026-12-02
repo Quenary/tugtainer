@@ -254,7 +254,10 @@ test.describe('update edge cases', () => {
         `/api/containers/update/${host.id}/${created.name}`,
       );
       expect(updateRes.ok(), await updateRes.text()).toBeTruthy();
-      const state = await watch.waitUntilSettled({ names: [created.name] });
+      const state = await watch.waitUntilSettled({
+        names: [created.name],
+        status: 'ERROR',
+      });
       const item = jobResults(state, [created.name])[0];
       expect(item?.result ?? null).not.toBe('updated');
       expect(item?.error ?? '').toContain('uses cidfile');

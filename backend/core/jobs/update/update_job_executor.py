@@ -101,6 +101,13 @@ async def execute_update_job(
     }
     recreated_ids: dict[str, str] = {}
 
+    def _fail_selected(item: UpdateJobPlanItem, error: Exception) -> None:
+        """An abort that leaves a selected container on its old image."""
+        item.errors.append(error)
+        if item.name in plan.to_update and item.result is None:
+            item.result = "failed"
+            item.error = str(error)
+
     def _remember(item: UpdateJobPlanItem) -> None:
         remember_recreated_container(
             recreated_ids,
@@ -163,7 +170,7 @@ async def execute_update_job(
                 item.local_image = local_image
             except Exception as e:
                 logger.exception(f"Failed to get local image for {item.name}")
-                item.errors.append(e)
+                _fail_selected(item, e)
 
             # Pull new image
             try:
@@ -174,7 +181,7 @@ async def execute_update_job(
                 item.remote_image = remote_image
             except Exception as e:
                 logger.exception(f"Failed to pull image for {item.name}: {e}")
-                item.errors.append(e)
+                _fail_selected(item, e)
 
             # Prepare config and reject it before any container is stopped.
             try:
@@ -324,6 +331,9 @@ async def execute_update_job(
                 hook_errors = await run_hooks(client, name, hooks, EHookName.PRE_UPDATE)
             if hook_errors:
                 item.errors.extend(hook_errors)
+                if name in plan.to_update and item.result is None:
+                    item.result = "failed"
+                    item.error = str(hook_errors[0])
                 logger.warning(
                     f"Skipping stop of {name} due to pre_stop/pre_update hook failure"
                 )
@@ -334,7 +344,7 @@ async def execute_update_job(
                 item.container = await client.container.inspect(name)
             except Exception as e:
                 logger.exception(f"Failed to stop container {name}")
-                item.errors.append(e)
+                _fail_selected(item, e)
 
     async def _attempt_start_with_health(item: UpdateJobPlanItem):
         """
@@ -453,7 +463,7 @@ async def execute_update_job(
                             logger.exception(
                                 f"Error while starting {item.name}. Continue..."
                             )
-                            item.errors.append(e)
+                            _fail_selected(item, e)
                     continue
 
                 logger.info(f"Starting update of {item.name}")
@@ -615,6 +625,16 @@ async def execute_update_job(
                     item.errors.append(e)
 
     logger.info("Finished plan execution")
+
+    for item in items:
+        if (
+            item.name not in plan.to_update
+            or item.result is not None
+            or not item.errors
+        ):
+            continue
+        item.result = "failed"
+        item.error = item.error or str(item.errors[-1])
 
     errors_count = sum(len(item.errors) for item in items)
     if errors_count:

@@ -60,7 +60,7 @@ async def run_update_host_job(
 
         tracker.set_status(EJobStatus.UPDATING)
 
-        await execute_update_job(
+        results = await execute_update_job(
             client, host, containers, plan, docker_version, tracker=tracker
         )
 
@@ -76,7 +76,13 @@ async def run_update_host_job(
                 logger.exception("Failed to prune images")
 
         logger.info("Update completed")
-        return True
+        # Dependents and rollbacks keep their own slot status. A selected
+        # container that failed, or finished with no result, must not leave
+        # the host job green.
+        return not any(
+            item.name in plan.to_update and item.result in ("failed", None)
+            for item in results
+        )
     except Exception:
         logger.exception("Failed to update")
         return False
