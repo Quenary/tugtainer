@@ -1,0 +1,7 @@
+# Drops the BuildKit cache on the app image. Podman builds through the
+# classic compat API, which rejects cache_from and cache_to.
+services:
+  app:
+    build:
+      cache_from: !reset []
+      cache_to: !reset []

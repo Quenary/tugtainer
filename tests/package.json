@@ -13,6 +13,7 @@
     "test:all": "bash ./scripts/run-suite.sh",
     "test:swarm": "TUGTAINER_SWARM=1 bash ./scripts/run-suite.sh",
     "test:docker24": "TUGTAINER_ENGINE=24 bash ./scripts/run-suite.sh",
+    "test:podman": "TUGTAINER_ENGINE=podman TUGTAINER_SWARM=0 bash ./scripts/run-suite.sh",
     "lint": "eslint .",
     "prettier-check": "prettier --check ."
   },

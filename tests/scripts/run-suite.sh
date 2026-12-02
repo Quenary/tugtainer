@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# One suite against the host engine or a nested Docker 24 daemon.
+# One suite against the host engine, a nested Docker 24 daemon, or rootful Podman.
 # TUGTAINER_ENGINE=24 starts that daemon and leaves the host engine alone.
+# TUGTAINER_ENGINE=podman points Compose at the rootful Podman socket and does
+# not init Swarm. TUGTAINER_SOCKET overrides that host socket path.
 # TUGTAINER_SWARM=1 inits Swarm on the target daemon when it is not already a
 # node, and leaves only when this run performed the init.
 set -euo pipefail
@@ -15,13 +17,18 @@ dind_name=tugtainer-docker24
 api_port=23754
 app_port=9414
 swarm_inited=0
+podman_docker_config=
 
 host_docker() {
   docker -H unix:///var/run/docker.sock "$@"
 }
 
 compose_app() {
-  docker compose -p tugtainer-tests-app -f "$tests_dir/docker-compose.app.yml" "$@"
+  local -a files=(-f "$tests_dir/docker-compose.app.yml")
+  if [[ "$engine" == podman ]]; then
+    files+=(-f "$tests_dir/docker-compose.podman.yml")
+  fi
+  docker compose -p tugtainer-tests-app "${files[@]}" "$@"
 }
 
 compose_runner() {
@@ -39,9 +46,38 @@ cleanup() {
     # volume; otherwise each run leaves the Engine 24 graph on the host.
     host_docker rm -fv "$dind_name" >/dev/null 2>&1 || true
   fi
+  if [[ -n "$podman_docker_config" ]]; then
+    rm -rf "$podman_docker_config"
+  fi
   exit "$status"
 }
 trap cleanup EXIT
+
+socket=${TUGTAINER_SOCKET:-}
+if [[ -z "$socket" ]]; then
+  if [[ "$engine" == podman ]]; then
+    socket=/run/podman/podman.sock
+  else
+    socket=/var/run/docker.sock
+  fi
+fi
+export TUGTAINER_SOCKET=$socket
+
+if [[ "$engine" == podman ]]; then
+  # Bake would build with Buildx on Docker, then Compose would run that image
+  # on Podman. The classic builder talks to the compat API on this socket.
+  export DOCKER_HOST="unix://${socket}"
+  export DOCKER_BUILDKIT=0
+  export COMPOSE_BAKE=false
+  export TUGTAINER_SWARM=0
+  # Compose forwards ~/.docker/config.json into the build request. Podman
+  # rejects Docker Hub credential blobs that Docker accepts. This suite pulls
+  # public images and its own localhost registries, so the run gets an empty
+  # config and leaves the caller's file in place.
+  podman_docker_config=$(mktemp -d)
+  printf '{}\n' >"$podman_docker_config/config.json"
+  export DOCKER_CONFIG=$podman_docker_config
+fi
 
 if [[ "$engine" == 24 ]]; then
   export DOCKER_HOST="tcp://127.0.0.1:${api_port}"
