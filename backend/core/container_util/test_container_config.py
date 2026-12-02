@@ -3,6 +3,7 @@ import pytest
 from backend.core.container_util.container_config import get_container_config
 from shared.runtime.runtime_models import (
     ContainerConfig,
+    ContainerDeviceRequest,
     ContainerHealthCheck,
     ContainerHostConfig,
     ContainerInspectResult,
@@ -722,6 +723,99 @@ def test_inspect_config_round_trips_into_engine_create_body():
     assert endpoint["IPAMConfig"]["IPv4Address"] == "172.20.0.8"
     assert endpoint["MacAddress"] == "02:42:ac:14:00:08"
     assert endpoint["GwPriority"] == 10
+
+
+@pytest.mark.parametrize(
+    ("device_requests", "expected_engine", "expected_gpus"),
+    [
+        (
+            [
+                ContainerDeviceRequest(
+                    driver="cdi",
+                    count=0,
+                    device_ids=["nvidia.com/gpu=all"],
+                    capabilities=[["gpu"]],
+                )
+            ],
+            [
+                {
+                    "Driver": "cdi",
+                    "Count": 0,
+                    "DeviceIDs": ["nvidia.com/gpu=all"],
+                    "Capabilities": [["gpu"]],
+                }
+            ],
+            None,
+        ),
+        (
+            [
+                ContainerDeviceRequest(
+                    driver="",
+                    count=-1,
+                    capabilities=[["gpu"]],
+                )
+            ],
+            [
+                {
+                    "Driver": "",
+                    "Count": -1,
+                    "Capabilities": [["gpu"]],
+                }
+            ],
+            "all",
+        ),
+        (
+            [
+                ContainerDeviceRequest(
+                    driver="",
+                    count=-1,
+                    capabilities=[["gpu"]],
+                    options={"foo": "bar"},
+                ),
+                ContainerDeviceRequest(
+                    driver="cdi",
+                    count=0,
+                    device_ids=["nvidia.com/gpu=0"],
+                    capabilities=[["gpu"]],
+                ),
+            ],
+            [
+                {
+                    "Driver": "",
+                    "Count": -1,
+                    "Capabilities": [["gpu"]],
+                    "Options": {"foo": "bar"},
+                },
+                {
+                    "Driver": "cdi",
+                    "Count": 0,
+                    "DeviceIDs": ["nvidia.com/gpu=0"],
+                    "Capabilities": [["gpu"]],
+                },
+            ],
+            '"device=all,capabilities=gpu,options=foo=bar"',
+        ),
+    ],
+)
+def test_device_requests_round_trip_into_engine_create_body(
+    device_requests: list[ContainerDeviceRequest],
+    expected_engine: list[dict],
+    expected_gpus: str | None,
+):
+    from shared.runtime.container_create_payload import build_create_request
+
+    container = ContainerInspectResult(
+        name="gpu",
+        config=ContainerConfig(image="app:1"),
+        host_config=ContainerHostConfig(device_requests=device_requests),
+    )
+
+    schema, _ = get_container_config(container, image=None, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.device_requests == device_requests
+    assert schema.gpus == expected_gpus
+    assert payload["HostConfig"]["DeviceRequests"] == expected_engine
 
 
 def test_anonymous_volume_identity_preserved():

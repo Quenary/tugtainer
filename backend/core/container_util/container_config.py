@@ -196,6 +196,7 @@ def get_container_config(
         "domainname": config.domainname,
         "entrypoint": entrypoint,
         "envs": ENVS,
+        "device_requests": host_config.device_requests or None,
         "gpus": map_device_requests_to_gpus(host_config.device_requests),
         "groups_add": host_config.group_add,
         **map_healthcheck_to_kwargs(

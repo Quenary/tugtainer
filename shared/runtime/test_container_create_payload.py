@@ -298,6 +298,31 @@ def test_create_payload_quoted_gpu_request() -> None:
     assert request["Capabilities"] == [["gpu", "compute"]]
 
 
+def test_device_requests_override_gpus() -> None:
+    payload, _ = build_create_request(
+        _body(
+            gpus="all",
+            device_requests=[
+                {
+                    "driver": "cdi",
+                    "count": 0,
+                    "device_ids": ["nvidia.com/gpu=all"],
+                    "capabilities": [["gpu"]],
+                }
+            ],
+        )
+    )
+
+    assert _host(payload)["DeviceRequests"] == [
+        {
+            "Driver": "cdi",
+            "Count": 0,
+            "DeviceIDs": ["nvidia.com/gpu=all"],
+            "Capabilities": [["gpu"]],
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     "field",
     [

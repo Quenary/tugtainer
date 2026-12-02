@@ -4,6 +4,7 @@ from typing import Any
 from shared.runtime.capabilities import RuntimeCapabilities
 from shared.runtime.endpoint_settings import build_endpoint_settings
 from shared.runtime.runtime_errors import RuntimePreflightError
+from shared.runtime.runtime_models import ContainerDeviceRequest
 from shared.schemas.container_schemas import (
     CreateContainerRequestBodySchema,
     CreateMount,
@@ -207,7 +208,11 @@ def _host_config(
         }
     devices = _devices(body.devices)
     _set(host, "Devices", devices)
-    requests = _device_requests(body.gpus)
+    requests = (
+        _passthrough_device_requests(body.device_requests)
+        if body.device_requests
+        else _device_requests(body.gpus)
+    )
     _set(host, "DeviceRequests", requests)
     ulimits = _ulimits(body.ulimit)
     _set(host, "Ulimits", ulimits)
@@ -562,6 +567,28 @@ def _devices(devices: list[str] | None) -> list[dict[str, str]] | None:
                 "CgroupPermissions": parts[2] if len(parts) > 2 else "rwm",
             }
         )
+    return result
+
+
+def _passthrough_device_requests(
+    requests: list[ContainerDeviceRequest],
+) -> list[dict[str, Any]]:
+    """Copy DeviceRequests into the engine create body without reinterpretation."""
+    result: list[dict[str, Any]] = []
+    for item in requests:
+        entry: dict[str, Any] = {}
+        # "" is what `docker run --gpus` stores, and 0/-1 are real counts.
+        if item.driver is not None:
+            entry["Driver"] = item.driver
+        if item.count is not None:
+            entry["Count"] = item.count
+        if item.device_ids:
+            entry["DeviceIDs"] = list(item.device_ids)
+        if item.capabilities:
+            entry["Capabilities"] = item.capabilities
+        if item.options:
+            entry["Options"] = dict(item.options)
+        result.append(entry)
     return result
 
 

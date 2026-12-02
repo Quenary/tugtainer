@@ -7,6 +7,8 @@ from typing import (
 
 from pydantic import BaseModel, Field
 
+from shared.runtime.runtime_models import ContainerDeviceRequest
+
 
 class CreateMount(BaseModel):
     """Engine API mount preserved on recreate."""
@@ -71,6 +73,8 @@ class CreateContainerRequestBodySchema(BaseModel):
     env_host: bool | None = None
     expose: int | list[int] | None = None
     gpus: int | str | None = None
+    # Lossless HostConfig.DeviceRequests. When set, the agent uses this and ignores gpus.
+    device_requests: list[ContainerDeviceRequest] | None = None
     groups_add: list[str] | None = None
     healthcheck: bool | None = None
     health_cmd: str | None = None
