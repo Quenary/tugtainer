@@ -244,7 +244,13 @@ def _host_config(
     _set(host, "Memory", _bytes(body.memory))
     _set(host, "MemoryReservation", _bytes(body.memory_reservation))
     _set(host, "MemorySwap", _bytes(body.memory_swap))
-    _set(host, "MemorySwappiness", body.memory_swappiness)
+    # Inspect reports a swappiness value even when the container never set
+    # one. Podman 5 and newer pass that value to crun, which rejects it on
+    # cgroup v2. Older Podman and Docker still receive the value from inspect.
+    swappiness = body.memory_swappiness
+    if capabilities.podman_engine_at_least("5"):
+        swappiness = None
+    _set(host, "MemorySwappiness", swappiness)
     _set(host, "KernelMemory", _bytes(body.kernel_memory))
     if body.cpus is not None:
         host["NanoCpus"] = round(body.cpus * 1_000_000_000)
