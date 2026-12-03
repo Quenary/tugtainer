@@ -79,6 +79,42 @@ export async function replacePublishedTag(
   await removeImageTagIfExists(docker, target);
 }
 
+/** Publish a committed image that declares EXPOSE and keep the local tag unless dropped. */
+export async function publishExposedImage(
+  docker: Docker,
+  source: string,
+  target: string,
+  options?: { dropLocal?: boolean },
+): Promise<void> {
+  await pullImage(docker, source);
+  const builder = await docker.createContainer({
+    Image: source,
+    Cmd: ['/bin/true'],
+  });
+  try {
+    await builder.start();
+    await builder.wait();
+    const { repo, tag } = splitTag(target);
+    const marker = `${Date.now().toString(36)}-${Math.random().toString(16).slice(2)}`;
+    await builder.commit({
+      repo,
+      tag,
+      changes: [
+        'EXPOSE 8080/tcp',
+        'EXPOSE 6881/udp',
+        'CMD ["/bin/sleep", "infinity"]',
+        `LABEL dev.quenary.tugtainer.test.commit=${marker}`,
+      ],
+    });
+  } finally {
+    await builder.remove({ force: true });
+  }
+  await pushTag(docker, target);
+  if (options?.dropLocal) {
+    await removeImageTagIfExists(docker, target);
+  }
+}
+
 /** Publish a committed image whose healthcheck is the given Dockerfile instruction. */
 export async function publishImageHealthcheck(
   docker: Docker,
@@ -129,7 +165,9 @@ export async function publishFailingHealthcheck(
       tag,
       changes: [
         'CMD ["/bin/sleep", "infinity"]',
-        'HEALTHCHECK --interval=1s --timeout=1s --start-period=0s --retries=1 CMD exit 1',
+        // A start period of 0 is the Docker default. Podman rejects that
+        // value, and omitting it still makes the check fail.
+        'HEALTHCHECK --interval=1s --timeout=1s --retries=1 CMD exit 1',
       ],
     });
   } finally {

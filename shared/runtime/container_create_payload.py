@@ -4,6 +4,7 @@ from typing import Any
 from shared.runtime.capabilities import RuntimeCapabilities
 from shared.runtime.endpoint_settings import build_endpoint_settings
 from shared.runtime.runtime_errors import RuntimePreflightError
+from shared.runtime.runtime_models import ContainerDeviceRequest
 from shared.schemas.container_schemas import (
     CreateContainerRequestBodySchema,
     CreateMount,
@@ -121,14 +122,30 @@ def _env(envs: dict[str, str] | None) -> list[str] | None:
 
 def _exposed_ports(body: CreateContainerRequestBodySchema) -> dict[str, dict]:
     ports: dict[str, dict] = {}
-    expose = body.expose
-    numbers = [expose] if isinstance(expose, int) else (expose or [])
-    for number in numbers:
-        ports[f"{number}/tcp"] = {}
+    for item in _expose_items(body.expose):
+        ports[_expose_key(item)] = {}
     for mapping in body.publish or []:
         _, _, container_port, proto = _parse_port(mapping)
         ports[f"{container_port}/{proto}"] = {}
     return ports
+
+
+def _expose_items(expose: int | str | list[int | str] | None) -> list[int | str]:
+    if expose is None:
+        return []
+    if isinstance(expose, (int, str)):
+        return [expose]
+    return list(expose)
+
+
+def _expose_key(item: int | str) -> str:
+    """Map one expose entry to an Engine API port key. An int is TCP."""
+    if isinstance(item, int):
+        return f"{item}/tcp"
+    text = item.strip()
+    if "/" not in text:
+        return f"{text}/tcp"
+    return text
 
 
 _HEALTH_INT_FIELDS: tuple[tuple[str, str], ...] = (
@@ -207,7 +224,11 @@ def _host_config(
         }
     devices = _devices(body.devices)
     _set(host, "Devices", devices)
-    requests = _device_requests(body.gpus)
+    requests = (
+        _passthrough_device_requests(body.device_requests)
+        if body.device_requests
+        else _device_requests(body.gpus)
+    )
     _set(host, "DeviceRequests", requests)
     ulimits = _ulimits(body.ulimit)
     _set(host, "Ulimits", ulimits)
@@ -223,12 +244,25 @@ def _host_config(
     _set(host, "Memory", _bytes(body.memory))
     _set(host, "MemoryReservation", _bytes(body.memory_reservation))
     _set(host, "MemorySwap", _bytes(body.memory_swap))
-    _set(host, "MemorySwappiness", body.memory_swappiness)
+    # Inspect reports a swappiness value even when the container never set
+    # one. Podman 5 and newer pass that value to crun, which rejects it on
+    # cgroup v2. Older Podman and Docker still receive the value from inspect.
+    swappiness = body.memory_swappiness
+    if capabilities.podman_engine_at_least("5"):
+        swappiness = None
+    _set(host, "MemorySwappiness", swappiness)
     _set(host, "KernelMemory", _bytes(body.kernel_memory))
     if body.cpus is not None:
         host["NanoCpus"] = round(body.cpus * 1_000_000_000)
-    _set(host, "CpuPeriod", body.cpu_period)
-    _set(host, "CpuQuota", body.cpu_quota)
+    # Inspect echoes CpuPeriod and CpuQuota for a NanoCpus limit. Podman
+    # rejects that pair on create. NanoCpus is the limit; Docker still gets both.
+    period = body.cpu_period
+    quota = body.cpu_quota
+    if capabilities.runtime_type == "podman" and body.cpus is not None:
+        period = None
+        quota = None
+    _set(host, "CpuPeriod", period)
+    _set(host, "CpuQuota", quota)
     _set(host, "CpuRealtimePeriod", body.cpu_rt_period)
     _set(host, "CpuRealtimeRuntime", body.cpu_rt_runtime)
     _set(host, "CpuShares", body.cpu_shares)
@@ -562,6 +596,28 @@ def _devices(devices: list[str] | None) -> list[dict[str, str]] | None:
                 "CgroupPermissions": parts[2] if len(parts) > 2 else "rwm",
             }
         )
+    return result
+
+
+def _passthrough_device_requests(
+    requests: list[ContainerDeviceRequest],
+) -> list[dict[str, Any]]:
+    """Copy DeviceRequests into the engine create body without reinterpretation."""
+    result: list[dict[str, Any]] = []
+    for item in requests:
+        entry: dict[str, Any] = {}
+        # "" is what `docker run --gpus` stores, and 0/-1 are real counts.
+        if item.driver is not None:
+            entry["Driver"] = item.driver
+        if item.count is not None:
+            entry["Count"] = item.count
+        if item.device_ids:
+            entry["DeviceIDs"] = list(item.device_ids)
+        if item.capabilities:
+            entry["Capabilities"] = item.capabilities
+        if item.options:
+            entry["Options"] = dict(item.options)
+        result.append(entry)
     return result
 
 

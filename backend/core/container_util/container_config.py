@@ -196,6 +196,7 @@ def get_container_config(
         "domainname": config.domainname,
         "entrypoint": entrypoint,
         "envs": ENVS,
+        "device_requests": host_config.device_requests or None,
         "gpus": map_device_requests_to_gpus(host_config.device_requests),
         "groups_add": host_config.group_add,
         **map_healthcheck_to_kwargs(
@@ -235,7 +236,11 @@ def get_container_config(
         "sysctl": host_config.sysctls,
         "tty": config.tty,
         "interactive": config.open_stdin,
-        "expose": _exposed_tcp_ports(config.exposed_ports),
+        "expose": _expose_for_recreate(
+            config.exposed_ports,
+            image.config.exposed_ports if (image and image.config) else None,
+            host_config.network_mode,
+        ),
         "tmpfs": map_tmpfs_dict_to_list(host_config.tmpfs),
         "ulimit": map_ulimits_to_arg(host_config.ulimits),
         "user": config.user,
@@ -275,12 +280,40 @@ def _storage_options(options: dict[str, str] | None) -> list[str] | None:
     return [f"{key}={value}" for key, value in options.items()]
 
 
-def _exposed_tcp_ports(ports: dict[str, Any] | None) -> list[int] | None:
+def _network_mode_drops_expose(network_mode: str | None) -> bool:
+    """Docker rejects ExposedPorts only together with a container network mode.
+
+    ``host`` and ``none`` accept ``--expose``. Published ports are already
+    dropped for those modes; the image ``EXPOSE`` is still left to the daemon.
+    """
+    return bool(network_mode and network_mode.startswith("container:"))
+
+
+def _expose_for_recreate(
+    container_ports: dict[str, Any] | None,
+    image_ports: dict[str, Any] | None,
+    network_mode: str | None,
+) -> list[int | str] | None:
+    """Ports to send on create.
+
+    Inspect stores the image ``EXPOSE`` merged with any ``--expose``. Drop the
+    image ports so the new image supplies its own, and keep the rest. An int
+    is TCP; any other protocol stays ``port/proto``.
+    """
+    if _network_mode_drops_expose(network_mode):
+        return None
+    kept = subtract_dict(container_ports, image_ports)
+    return _expose_specs(kept)
+
+
+def _expose_specs(ports: dict[str, Any] | None) -> list[int | str] | None:
     if not ports:
         return None
-    numbers: list[int] = []
+    specs: list[int | str] = []
     for key in ports:
-        port, _, proto = key.partition("/")
-        if proto in ("", "tcp") and port.isdigit():
-            numbers.append(int(port))
-    return numbers or None
+        port, sep, proto = str(key).partition("/")
+        if port.isdigit() and (not sep or proto in ("", "tcp")):
+            specs.append(int(port))
+        else:
+            specs.append(str(key))
+    return specs or None

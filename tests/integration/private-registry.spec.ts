@@ -117,6 +117,7 @@ test.describe('private registry authentication', () => {
       expect(updateRes.ok(), await updateRes.text()).toBeTruthy();
       const updateState = await updateWatch.waitUntilSettled({
         names: [created.name],
+        status: 'ERROR',
       });
       const job = jobByNames(updateState, [created.name]);
       expect(job?.containers?.[created.name]?.status).toBe('ERROR');

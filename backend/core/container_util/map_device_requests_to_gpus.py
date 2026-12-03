@@ -5,16 +5,26 @@ from shared.runtime.runtime_models import (
 )
 
 
+def _is_gpus_driver(driver: str | None) -> bool:
+    """nvidia, or the blank driver stored by `docker run --gpus`."""
+    if driver is None or not driver.strip():
+        return True
+    return driver.lower() == "nvidia"
+
+
 def map_device_requests_to_gpus(
     device_requests: list[ContainerDeviceRequest] | None,
 ) -> str | None:
-    """Map docker inspect device requests strictly to nvidia --gpus param"""
+    """Map one nvidia or blank-driver request to a docker --gpus value.
+
+    CDI and any other driver are left out: --gpus cannot express them.
+    Only the first matching request is kept.
+    """
     if not device_requests:
         return None
 
-    # Only an nvidia device request is preserved. CDI devices are left out.
     gpu_req: ContainerDeviceRequest | None = next(
-        (dr for dr in device_requests if dr.driver and dr.driver.lower() == "nvidia"),
+        (dr for dr in device_requests if _is_gpus_driver(dr.driver)),
         None,
     )
 

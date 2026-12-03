@@ -3,6 +3,7 @@ import pytest
 from backend.core.container_util.container_config import get_container_config
 from shared.runtime.runtime_models import (
     ContainerConfig,
+    ContainerDeviceRequest,
     ContainerHealthCheck,
     ContainerHostConfig,
     ContainerInspectResult,
@@ -538,6 +539,30 @@ def test_old_podman_mac_fails_preflight_without_dropping_it() -> None:
     assert "Docker API" not in str(exc_info.value)
 
 
+def test_podman_default_gateway_priority_is_not_sent() -> None:
+    from shared.runtime.runtime_models import RuntimeVersion
+
+    container = ContainerInspectResult.model_validate(
+        {
+            "Name": "flaresolverr",
+            "Config": {"Image": "flaresolverr:latest"},
+            "HostConfig": {"NetworkMode": "host"},
+            "NetworkSettings": {"Networks": {"host": {"GwPriority": 0}}},
+        }
+    )
+    ver = RuntimeVersion(
+        runtime_type="podman",
+        api_version="1.41",
+        version="5.5.2",
+        libpod_api_version="5.5.2",
+    )
+
+    schema, connects = get_container_config(container, image=None, docker_version=ver)
+
+    assert schema.gateway_priority is None
+    assert connects == []
+
+
 def test_podman_rejects_docker_only_gw_priority() -> None:
     from shared.runtime.runtime_errors import RuntimePreflightError
     from shared.runtime.runtime_models import (
@@ -670,7 +695,7 @@ def test_inspect_config_round_trips_into_engine_create_body():
         network_settings=NetworkSettings(
             networks={
                 "appnet": NetworkEndpointSettings(
-                    aliases=["app"],
+                    aliases=["app", "web"],
                     ipam_config={"IPv4Address": "172.20.0.8"},
                     mac_address="02:42:ac:14:00:08",
                     gateway_priority=10,
@@ -718,10 +743,209 @@ def test_inspect_config_round_trips_into_engine_create_body():
     assert host["Sysctls"] == {"net.ipv4.ip_unprivileged_port_start": "0"}
     assert host["ExtraHosts"] == ["db:10.0.0.5"]
     endpoint = payload["NetworkingConfig"]["EndpointsConfig"]["appnet"]
-    assert endpoint["Aliases"] == ["app"]
+    # Inspect copies the hostname into Aliases. Recreate leaves that copy
+    # off the create body and keeps the names the user set.
+    assert endpoint["Aliases"] == ["web"]
     assert endpoint["IPAMConfig"]["IPv4Address"] == "172.20.0.8"
     assert endpoint["MacAddress"] == "02:42:ac:14:00:08"
     assert endpoint["GwPriority"] == 10
+
+
+@pytest.mark.parametrize(
+    ("device_requests", "expected_engine", "expected_gpus"),
+    [
+        (
+            [
+                ContainerDeviceRequest(
+                    driver="cdi",
+                    count=0,
+                    device_ids=["nvidia.com/gpu=all"],
+                    capabilities=[["gpu"]],
+                )
+            ],
+            [
+                {
+                    "Driver": "cdi",
+                    "Count": 0,
+                    "DeviceIDs": ["nvidia.com/gpu=all"],
+                    "Capabilities": [["gpu"]],
+                }
+            ],
+            None,
+        ),
+        (
+            [
+                ContainerDeviceRequest(
+                    driver="",
+                    count=-1,
+                    capabilities=[["gpu"]],
+                )
+            ],
+            [
+                {
+                    "Driver": "",
+                    "Count": -1,
+                    "Capabilities": [["gpu"]],
+                }
+            ],
+            "all",
+        ),
+        (
+            [
+                ContainerDeviceRequest(
+                    driver="",
+                    count=-1,
+                    capabilities=[["gpu"]],
+                    options={"foo": "bar"},
+                ),
+                ContainerDeviceRequest(
+                    driver="cdi",
+                    count=0,
+                    device_ids=["nvidia.com/gpu=0"],
+                    capabilities=[["gpu"]],
+                ),
+            ],
+            [
+                {
+                    "Driver": "",
+                    "Count": -1,
+                    "Capabilities": [["gpu"]],
+                    "Options": {"foo": "bar"},
+                },
+                {
+                    "Driver": "cdi",
+                    "Count": 0,
+                    "DeviceIDs": ["nvidia.com/gpu=0"],
+                    "Capabilities": [["gpu"]],
+                },
+            ],
+            '"device=all,capabilities=gpu,options=foo=bar"',
+        ),
+    ],
+)
+def test_device_requests_round_trip_into_engine_create_body(
+    device_requests: list[ContainerDeviceRequest],
+    expected_engine: list[dict],
+    expected_gpus: str | None,
+):
+    from shared.runtime.container_create_payload import build_create_request
+
+    container = ContainerInspectResult(
+        name="gpu",
+        config=ContainerConfig(image="app:1"),
+        host_config=ContainerHostConfig(device_requests=device_requests),
+    )
+
+    schema, _ = get_container_config(container, image=None, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.device_requests == device_requests
+    assert schema.gpus == expected_gpus
+    assert payload["HostConfig"]["DeviceRequests"] == expected_engine
+
+
+def test_container_network_mode_omits_exposed_ports():
+    from shared.runtime.container_create_payload import build_create_request
+    from shared.runtime.runtime_models import PortBinding
+
+    ports: dict[str, dict[str, object]] = {
+        "8080/tcp": {},
+        "6881/udp": {},
+        "9090/tcp": {},
+    }
+    container = ContainerInspectResult(
+        name="qbittorrent",
+        config=ContainerConfig(image="qbittorrent:1", exposed_ports=ports),
+        host_config=ContainerHostConfig(
+            network_mode="container:abc123",
+            port_bindings={"8080/tcp": [PortBinding(host_ip="", host_port="8080")]},
+            publish_all_ports=True,
+        ),
+    )
+    image = ImageInspectResult(
+        config=ContainerConfig(exposed_ports={"8080/tcp": {}, "6881/udp": {}})
+    )
+
+    schema, _ = get_container_config(container, image=image, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.expose is None
+    assert schema.publish in (None, [])
+    assert schema.publish_all is not True
+    assert "ExposedPorts" not in payload
+    host = payload["HostConfig"]
+    assert "PortBindings" not in host
+    assert host.get("PublishAllPorts") is not True
+    assert host["NetworkMode"] == "container:abc123"
+
+
+@pytest.mark.parametrize("mode", ["host", "none"])
+def test_host_and_none_keep_operator_expose(mode: str):
+    from shared.runtime.container_create_payload import build_create_request
+    from shared.runtime.runtime_models import PortBinding
+
+    container = ContainerInspectResult(
+        name="app",
+        config=ContainerConfig(
+            image="app:1",
+            exposed_ports={"8080/tcp": {}, "9090/tcp": {}, "9/udp": {}},
+        ),
+        host_config=ContainerHostConfig(
+            network_mode=mode,
+            port_bindings={"8080/tcp": [PortBinding(host_ip="", host_port="8080")]},
+            publish_all_ports=True,
+        ),
+    )
+    image = ImageInspectResult(config=ContainerConfig(exposed_ports={"8080/tcp": {}}))
+
+    schema, _ = get_container_config(container, image=image, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.expose == [9090, "9/udp"]
+    assert payload["ExposedPorts"] == {"9090/tcp": {}, "9/udp": {}}
+    host = payload["HostConfig"]
+    assert "PortBindings" not in host
+    assert host.get("PublishAllPorts") is not True
+    assert host["NetworkMode"] == mode
+
+
+def test_image_expose_is_left_for_the_new_image_user_udp_stays():
+    from shared.runtime.container_create_payload import build_create_request
+
+    container = ContainerInspectResult(
+        name="app",
+        config=ContainerConfig(
+            image="app:1",
+            exposed_ports={"80/tcp": {}, "9/udp": {}},
+        ),
+        host_config=ContainerHostConfig(network_mode="bridge"),
+    )
+    image = ImageInspectResult(config=ContainerConfig(exposed_ports={"80/tcp": {}}))
+
+    schema, _ = get_container_config(container, image=image, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.expose == ["9/udp"]
+    assert payload["ExposedPorts"] == {"9/udp": {}}
+
+
+def test_expose_without_image_keeps_inspect_ports():
+    from shared.runtime.container_create_payload import build_create_request
+
+    container = ContainerInspectResult(
+        name="app",
+        config=ContainerConfig(
+            image="app:1",
+            exposed_ports={"80/tcp": {}, "9/udp": {}},
+        ),
+        host_config=ContainerHostConfig(network_mode="bridge"),
+    )
+
+    schema, _ = get_container_config(container, image=None, docker_version=None)
+    payload, _ = build_create_request(schema, api_version="1.48")
+
+    assert schema.expose == [80, "9/udp"]
+    assert payload["ExposedPorts"] == {"80/tcp": {}, "9/udp": {}}
 
 
 def test_anonymous_volume_identity_preserved():

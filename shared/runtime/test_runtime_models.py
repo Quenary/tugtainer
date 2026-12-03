@@ -98,6 +98,29 @@ def test_image_inspect_result_parsing():
     assert img.config.labels == {"org.opencontainers.image.version": "1.0.0"}
 
 
+def test_gateway_priority_zero_is_unset():
+    zero = ContainerInspectResult.model_validate(
+        {
+            "Name": "flaresolverr",
+            "HostConfig": {"NetworkMode": "host"},
+            "NetworkSettings": {"Networks": {"host": {"GwPriority": 0}}},
+        }
+    )
+    assert zero.network_settings is not None
+    assert zero.network_settings.networks is not None
+    assert zero.network_settings.networks["host"].gateway_priority is None
+
+    kept = ContainerInspectResult.model_validate(
+        {
+            "Name": "app",
+            "NetworkSettings": {"Networks": {"appnet": {"GwPriority": 3}}},
+        }
+    )
+    assert kept.network_settings is not None
+    assert kept.network_settings.networks is not None
+    assert kept.network_settings.networks["appnet"].gateway_priority == 3
+
+
 def test_runtime_version_parsing():
     data = {
         "Version": "28.0.1",

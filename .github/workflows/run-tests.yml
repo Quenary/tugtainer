@@ -86,7 +86,8 @@ jobs:
         run: mypy agent backend shared
 
   # The host leg uses the runner's Docker engine. The Docker 24 leg starts
-  # a nested daemon from run-suite.sh. ubuntu-latest already exposes
+  # a nested daemon from run-suite.sh. The Podman leg uses the rootful
+  # socket enabled below. ubuntu-latest already exposes
   # /var/run/docker.sock; avoid ubuntu-slim, which cannot use it.
   app-tests:
     name: Application tests (${{ matrix.name }})
@@ -102,6 +103,10 @@ jobs:
           - name: Docker 24
             engine: "24"
             swarm: "0"
+          - name: Podman
+            engine: podman
+            swarm: "0"
+            socket: /run/podman/podman.sock
     defaults:
       run:
         working-directory: ./tests
@@ -113,6 +118,7 @@ jobs:
       TUGTAINER_NPM_CACHE: ${{ github.workspace }}/.npm
       TUGTAINER_ENGINE: ${{ matrix.engine }}
       TUGTAINER_SWARM: ${{ matrix.swarm }}
+      TUGTAINER_SOCKET: ${{ matrix.socket }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -128,11 +134,20 @@ jobs:
         id: install
         run: npm ci
 
+      # Rootful socket only. podman is preinstalled; a missing binary fails
+      # the job instead of installing a package.
+      - name: Enable rootful Podman
+        if: steps.install.outcome == 'success' && matrix.engine == 'podman'
+        run: |
+          podman --version
+          sudo bash ./scripts/enable-podman-rootful.sh
+
       # docker driver, not docker-container: a BuildKit container on the
       # engine makes the swarm schedule spec skip. Compose build uses this
-      # Buildx and the cache declared on the app service.
+      # Buildx and the cache declared on the app service. The Podman leg
+      # builds through the compat API and does not use this builder.
       - name: Set up Docker Buildx
-        if: steps.install.outcome == 'success'
+        if: steps.install.outcome == 'success' && matrix.engine != 'podman'
         uses: docker/setup-buildx-action@v4
         with:
           driver: docker

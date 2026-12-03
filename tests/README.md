@@ -36,6 +36,7 @@ down (including volumes).
 npm run test:all       # host engine; Swarm specs skip unless it is a manager
 npm run test:swarm     # host engine, init Swarm for this run
 npm run test:docker24  # Docker 24.0.9; Swarm specs skip
+npm run test:podman    # rootful Podman; Swarm specs skip
 ```
 
 `TUGTAINER_ENGINE=24` starts `docker:24.0.9-dind` and points Compose at it, so
@@ -43,6 +44,21 @@ the app and Playwright share `tugtainer-tests` on that daemon. The host engine
 is left alone. `TUGTAINER_SWARM=1` runs `swarm init` when the target daemon is
 not already a node, and `swarm leave` only when this run performed that init.
 A failed init sets `TUGTAINER_SWARM=0` and does not fail the run.
+
+`TUGTAINER_ENGINE=podman` points Compose at the rootful Podman socket
+(`/run/podman/podman.sock`, or `TUGTAINER_SOCKET` when that is set). The app
+and Playwright still speak the Docker-compatible API. Swarm is not
+initialized. `scripts/enable-podman-rootful.sh` prepares the socket; the
+steps are in `docs/CONTRIBUTING.md`. The run points Compose's `DOCKER_CONFIG`
+at an empty directory so the Podman build does not receive the caller's
+credential blob. The app gets a separate config: the private-registry
+fixture plus the Docker Hub entry from `~/.docker/config.json` when that
+entry exists. Manifest checks and the app's engine pulls then use that
+login. Playwright keeps an empty `DOCKER_CONFIG`, because Podman rejects the
+blob on push. Its Docker Hub pulls read the same file and send that login
+only for Hub images. The temporary file is removed at the end. The caller's
+config file is left in place. The Podman suite and the Docker suite publish
+the same host ports and do not run together.
 
 ## Manual steps
 
@@ -92,7 +108,8 @@ upgrading.
   `localhost:5000/tugtainer:tests`; the test pushes images to the `registry:2`
   service, which publishes port `5000` on the host so the Docker daemon can
   pull from it.
-- The Playwright runner mounts `/var/run/docker.sock` so tests can create
+- The Playwright runner mounts the engine socket (`TUGTAINER_SOCKET`, default
+  `/var/run/docker.sock`) at `/var/run/docker.sock` so tests can create
   containers via `dockerode` on the same engine the app reaches through
   socket-proxy.
 - `fixtures/outdated-alpine-extra-network.fixture.ts` starts an outdated
@@ -140,16 +157,19 @@ when the engine has services or containers outside this stack. The test stack,
 including the Playwright runner, is labeled `dev.quenary.tugtainer.protected`
 so that update leaves it in place.
 
-CI sets `TUGTAINER_SWARM=1` on the current engine only. Docker 24 does not
-init Swarm, so those specs skip there. Swarm behavior does not depend on API
-1.43.
+CI sets `TUGTAINER_SWARM=1` on the current engine only. Docker 24 and Podman
+do not init Swarm, so those specs skip there. Swarm behavior does not depend
+on API 1.43.
 
 ## CI
 
-One matrix runs `scripts/run-suite.sh` twice: the current engine with Swarm,
-and Docker 24 without it. Compose builds the app image. On the current engine
-that build reads and writes the GitHub Actions cache (`scope=tests-app`).
-Docker 24 builds inside its own daemon, whose BuildKit cannot use that cache.
-Playwright `npm ci` uses the npm cache from `actions/setup-node`
-(`TUGTAINER_NPM_CACHE`) and does not download browsers. Lint runs on the
-current-engine leg.
+One matrix runs `scripts/run-suite.sh` three times: the current engine with
+Swarm, Docker 24 without it, and rootful Podman without it. Compose builds
+the app image. On the current engine that build reads and writes the GitHub
+Actions cache (`scope=tests-app`). Docker 24 builds inside its own daemon,
+whose BuildKit cannot use that cache. Podman builds with the classic builder
+against its compat API, so that cache is not used there either. The Podman
+leg sets `TUGTAINER_SOCKET` to `/run/podman/podman.sock` and enables
+`podman.socket` before the suite. Playwright `npm ci` uses the npm cache from
+`actions/setup-node` (`TUGTAINER_NPM_CACHE`) and does not download browsers.
+Lint runs on the current-engine leg.

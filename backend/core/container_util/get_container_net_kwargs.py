@@ -12,12 +12,18 @@ from shared.schemas.network_schemas import NetworkConnectBodySchema
 from .map_port_bindings_to_list import map_port_bindings_to_list
 
 
-def _user_aliases(aliases: list[str] | None, container_id: str) -> list[str]:
-    """Drop aliases Docker API < 1.44 copies from the container id.
+def _user_aliases(
+    aliases: list[str] | None,
+    container_id: str,
+    hostname: str | None,
+) -> list[str]:
+    """Drop aliases the engine copies from the container id and hostname.
 
     Inspect puts the short id, and sometimes the full id, in Aliases.
-    API 1.44+ moved those names to DNSNames, which this recreate path does
-    not read. Matching this container's own ids is a no-op there.
+    The hostname is copied there too. Sending it again makes Podman add a
+    second copy. API 1.44+ moved the id names to DNSNames, which this
+    recreate path does not read. Matching this container's own ids is a
+    no-op there.
     """
     if not aliases:
         return []
@@ -26,7 +32,16 @@ def _user_aliases(aliases: list[str] | None, container_id: str) -> list[str]:
         blocked.add(container_id.casefold())
         if len(container_id) >= 12:
             blocked.add(container_id[:12].casefold())
-    return [alias for alias in aliases if alias.casefold() not in blocked]
+    if hostname:
+        blocked.add(hostname.casefold())
+    kept: list[str] = []
+    seen: set[str] = set()
+    for alias in aliases:
+        if alias.casefold() in blocked or alias in seen:
+            continue
+        seen.add(alias)
+        kept.append(alias)
+    return kept
 
 
 def get_container_net_kwargs(
@@ -62,7 +77,11 @@ def get_container_net_kwargs(
     # Possible values: bridge | none | container:<id> | user-defined | host
     NETWORK_MODE = HOST_CONFIG.network_mode
 
-    if NETWORK_SETTINGS.networks:
+    if NETWORK_MODE and NETWORK_MODE.startswith("container:"):
+        # Joining another container is not a network attachment. An endpoint
+        # map must not replace HostConfig.NetworkMode.
+        NETWORKS = [NETWORK_MODE]
+    elif NETWORK_SETTINGS.networks:
         NETWORKS_KEYS = list(NETWORK_SETTINGS.networks.keys())
         # Docker lists attachments sorted by name, which is not necessarily
         # the network the container was created with. NetworkMode holds the
@@ -74,7 +93,7 @@ def get_container_net_kwargs(
         )
         MAIN_NETWORK = NETWORK_SETTINGS.networks[MAIN_KEY]
         NETWORKS = [MAIN_KEY]
-        NETWORK_ALIASES = _user_aliases(MAIN_NETWORK.aliases, ID)
+        NETWORK_ALIASES = _user_aliases(MAIN_NETWORK.aliases, ID, CONFIG.hostname)
         # On user-defined networks links live on the endpoint;
         # HostConfig.links is only populated for the legacy bridge.
         LINK = MAIN_NETWORK.links or LINK
@@ -91,7 +110,7 @@ def get_container_net_kwargs(
             if net == MAIN_KEY:
                 continue
             net_obj = NETWORK_SETTINGS.networks[net]
-            aliases = _user_aliases(net_obj.aliases, ID)
+            aliases = _user_aliases(net_obj.aliases, ID, CONFIG.hostname)
             links = net_obj.links or []
             ipam = net_obj.ipam_config
             ipv4 = ipam.ipv4_address if ipam else None

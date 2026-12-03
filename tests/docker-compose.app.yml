@@ -34,10 +34,12 @@ services:
       NODES: 1
       SWARM: 1
       DISTRIBUTION: 1
+      # Podman compat image inspect omits Healthcheck. Libpod image inspect has it.
+      LIBPOD_IMAGES: 1
     labels:
       dev.quenary.tugtainer.protected: 'true'
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${TUGTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
     read_only: true
     tmpfs:
       - /run
@@ -128,7 +130,7 @@ services:
       - tugtainer_data_tests:/tugtainer
       - ./fixtures/registry-forward.py:/opt/registry-forward.py:ro
       # Test credentials for localhost:5001. See private-registry above.
-      - ./fixtures/private-registry/config.json:/root/.docker/config.json:ro
+      - ${TUGTAINER_APP_DOCKER_CONFIG:-./fixtures/private-registry/config.json}:/root/.docker/config.json:ro
     networks:
       tugtainer-tests:
         aliases:

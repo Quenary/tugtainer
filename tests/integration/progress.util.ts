@@ -3,6 +3,7 @@ import type { HostState, Job } from '../shared/types/jobs.types';
 
 export interface HostJobMatch {
   names?: string[];
+  status?: 'DONE' | 'ERROR';
   knownCompletedIds?: ReadonlySet<string>;
 }
 
@@ -88,7 +89,7 @@ export async function waitUntilHostSettled(
   const state = await getHostState(request, hostId);
   expect(state, 'expected host state to exist').not.toBeNull();
   const job = settledMatchingJob(state, match);
-  expect(job?.status).toBe('DONE');
+  expect(job?.status).toBe(match?.status ?? 'DONE');
   return state!;
 }
 
@@ -97,7 +98,10 @@ export async function watchHostJobs(
   request: APIRequestContext,
   hostId: number,
 ): Promise<{
-  waitUntilSettled: (match?: { names?: string[] }) => Promise<HostState>;
+  waitUntilSettled: (match?: {
+    names?: string[];
+    status?: 'DONE' | 'ERROR';
+  }) => Promise<HostState>;
 }> {
   const before = await getHostState(request, hostId);
   const knownCompletedIds = snapshotCompletedJobIds(before);
@@ -105,6 +109,7 @@ export async function watchHostJobs(
     waitUntilSettled: (match) =>
       waitUntilHostSettled(request, hostId, {
         names: match?.names,
+        status: match?.status,
         knownCompletedIds,
       }),
   };

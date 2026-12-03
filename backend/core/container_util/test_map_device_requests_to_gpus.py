@@ -57,6 +57,49 @@ from shared.runtime.runtime_models import (
             ],
             '"device=all,capabilities=compute,video,options=foo=bar"',
         ),
+        # docker run --gpus stores a blank driver
+        (
+            [ContainerDeviceRequest(driver="", count=-1, capabilities=[["gpu"]])],
+            "all",
+        ),
+        (
+            [ContainerDeviceRequest(driver=None, count=-1, capabilities=[["gpu"]])],
+            "all",
+        ),
+        (
+            [ContainerDeviceRequest(driver="  ", count=-1, capabilities=[["gpu"]])],
+            "all",
+        ),
+        (
+            [
+                ContainerDeviceRequest(
+                    driver="",
+                    device_ids=["0", "1"],
+                    options={"foo": "bar"},
+                )
+            ],
+            '"device=0,1,options=foo=bar"',
+        ),
+        # First blank or nvidia request; CDI is skipped
+        (
+            [
+                ContainerDeviceRequest(
+                    driver="cdi",
+                    device_ids=["nvidia.com/gpu=all"],
+                    capabilities=[["gpu"]],
+                ),
+                ContainerDeviceRequest(driver="", count=-1, capabilities=[["gpu"]]),
+                ContainerDeviceRequest(driver="nvidia", count=2),
+            ],
+            "all",
+        ),
+        (
+            [
+                ContainerDeviceRequest(driver="nvidia", device_ids=["0"]),
+                ContainerDeviceRequest(driver="", count=2, capabilities=[["compute"]]),
+            ],
+            '"device=0"',
+        ),
     ],
 )
 def test_map_device_requests_to_gpus(

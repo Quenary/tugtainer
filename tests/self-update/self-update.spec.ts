@@ -1,7 +1,11 @@
 import { expect, type APIRequestContext } from '@playwright/test';
 import type Docker from 'dockerode';
 import { login, test } from '../fixtures/auth-request.fixture';
-import { getDocker, removeNetworkIfExists } from '../shared/util/docker.util';
+import {
+  getDocker,
+  imageApiRef,
+  removeNetworkIfExists,
+} from '../shared/util/docker.util';
 
 const APP_CONTAINER = 'tests-tugtainer';
 const EXTRA_NET = 'tugtainer-test-self-update-extra';
@@ -46,7 +50,9 @@ async function pushImage(docker: Docker, image: string): Promise<void> {
 /**
  * Publish a newer image under the tag the app runs with:
  * the app image with another /app/version, committed from a throwaway container.
- * The local tag is dropped afterwards, so the self-update has to pull it.
+ * The tag stays local. Podman will not delete that tag while the app
+ * container exists, and the pull compares image ids, so the committed
+ * image is still newer than the one the container is running.
  */
 async function pushNextImage(
   docker: Docker,
@@ -75,8 +81,7 @@ async function pushNextImage(
       changes: [`ENTRYPOINT ${APP_ENTRYPOINT}`, 'CMD ["python3"]'],
     });
     await pushImage(docker, APP_IMAGE);
-    await docker.getImage(APP_IMAGE).remove();
-    return committed.Id as string;
+    return imageApiRef(String(committed.Id));
   } finally {
     await builder.remove({ force: true });
   }

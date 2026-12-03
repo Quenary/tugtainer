@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# One suite against the host engine or a nested Docker 24 daemon.
+# One suite against the host engine, a nested Docker 24 daemon, or rootful Podman.
 # TUGTAINER_ENGINE=24 starts that daemon and leaves the host engine alone.
+# TUGTAINER_ENGINE=podman points Compose at the rootful Podman socket and does
+# not init Swarm. TUGTAINER_SOCKET overrides that host socket path.
 # TUGTAINER_SWARM=1 inits Swarm on the target daemon when it is not already a
 # node, and leaves only when this run performed the init.
 set -euo pipefail
@@ -15,17 +17,27 @@ dind_name=tugtainer-docker24
 api_port=23754
 app_port=9414
 swarm_inited=0
+podman_docker_config=
+podman_app_config=
 
 host_docker() {
   docker -H unix:///var/run/docker.sock "$@"
 }
 
 compose_app() {
-  docker compose -p tugtainer-tests-app -f "$tests_dir/docker-compose.app.yml" "$@"
+  local -a files=(-f "$tests_dir/docker-compose.app.yml")
+  if [[ "$engine" == podman ]]; then
+    files+=(-f "$tests_dir/docker-compose.podman.yml")
+  fi
+  docker compose -p tugtainer-tests-app "${files[@]}" "$@"
 }
 
 compose_runner() {
-  docker compose -p tugtainer-tests-runner -f "$tests_dir/docker-compose.test.yml" "$@"
+  local -a files=(-f "$tests_dir/docker-compose.test.yml")
+  if [[ "$engine" == podman ]]; then
+    files+=(-f "$tests_dir/docker-compose.podman-test.yml")
+  fi
+  docker compose -p tugtainer-tests-runner "${files[@]}" "$@"
 }
 
 cleanup() {
@@ -39,9 +51,80 @@ cleanup() {
     # volume; otherwise each run leaves the Engine 24 graph on the host.
     host_docker rm -fv "$dind_name" >/dev/null 2>&1 || true
   fi
+  if [[ -n "$podman_docker_config" ]]; then
+    rm -rf "$podman_docker_config"
+  fi
+  if [[ -n "$podman_app_config" ]]; then
+    rm -rf "$podman_app_config"
+  fi
   exit "$status"
 }
 trap cleanup EXIT
+
+socket=${TUGTAINER_SOCKET:-}
+if [[ -z "$socket" ]]; then
+  if [[ "$engine" == podman ]]; then
+    socket=/run/podman/podman.sock
+  else
+    socket=/var/run/docker.sock
+  fi
+fi
+export TUGTAINER_SOCKET=$socket
+
+if [[ "$engine" == podman ]]; then
+  # Bake would build with Buildx on Docker, then Compose would run that image
+  # on Podman. The classic builder talks to the compat API on this socket.
+  export DOCKER_HOST="unix://${socket}"
+  export DOCKER_BUILDKIT=0
+  export COMPOSE_BAKE=false
+  export TUGTAINER_SWARM=0
+  # Compose forwards ~/.docker/config.json into the build request. Podman
+  # rejects Docker Hub credential blobs that Docker accepts. This suite pulls
+  # public images and its own localhost registries, so the run gets an empty
+  # config and leaves the caller's file in place.
+  podman_docker_config=$(mktemp -d)
+  printf '{}\n' >"$podman_docker_config/config.json"
+  export DOCKER_CONFIG=$podman_docker_config
+  # Manifest checks use the app's own registry client, not the engine login.
+  # Compose keeps the empty config above: Podman rejects the credential blob
+  # on build. Playwright does not use DOCKER_CONFIG either. It reads this
+  # directory only to authenticate Docker Hub pulls. The app gets the
+  # private-registry fixture plus the caller's Docker Hub entry, when present.
+  podman_app_config=$(mktemp -d)
+  python3 - "$tests_dir/fixtures/private-registry/config.json" \
+    "${HOME}/.docker/config.json" \
+    "$podman_app_config/config.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+fixture, source, dest = sys.argv[1:]
+base = json.loads(Path(fixture).read_text())
+auths = base.setdefault("auths", {})
+hub_key = "https://index.docker.io/v1/"
+found = False
+src = Path(source)
+if src.is_file():
+    data = json.loads(src.read_text())
+    entry = (data.get("auths") or {}).get(hub_key)
+    if (
+        isinstance(entry, dict)
+        and isinstance(entry.get("auth"), str)
+        and entry["auth"].strip()
+    ):
+        auths[hub_key] = {"auth": entry["auth"]}
+        found = True
+Path(dest).write_text(json.dumps(base) + "\n")
+if not found:
+    print(
+        "Docker Hub login was not found; registry checks stay anonymous",
+        file=sys.stderr,
+    )
+PY
+  chmod 600 "$podman_app_config/config.json"
+  export TUGTAINER_APP_DOCKER_CONFIG=$podman_app_config/config.json
+  export TUGTAINER_APP_DOCKER_CONFIG_DIR=$podman_app_config
+fi
 
 if [[ "$engine" == 24 ]]; then
   export DOCKER_HOST="tcp://127.0.0.1:${api_port}"

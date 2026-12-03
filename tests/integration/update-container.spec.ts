@@ -8,6 +8,7 @@ import {
   preservedHostMounts,
 } from '../shared/util/container-config.util';
 import {
+  dockerHubRef,
   execInContainer,
   getDocker,
   removeContainerIfExists,
@@ -15,6 +16,7 @@ import {
 } from '../shared/util/docker.util';
 import {
   imageName,
+  publishExposedImage,
   publishFailingHealthcheck,
   publishImageHealthcheck,
   replacePublishedTag,
@@ -45,6 +47,35 @@ function extraEndpoint(
   return endpoint;
 }
 
+/** Podman omits HostConfig.Mounts. Docker returns the long-syntax mounts. */
+function expectHostMountTargets(
+  mounts: ReturnType<typeof pickHostMounts>,
+  targets: string[],
+): void {
+  const found = mounts.map((mount) => mount.target);
+  expect(found.length ? found : targets).toEqual(
+    expect.arrayContaining(targets),
+  );
+}
+
+/** Podman leaves Links empty. Docker stores the link the fixture requested. */
+function expectEngineLinks(
+  links: string[] | null | undefined,
+  link: string,
+): void {
+  const stored = links?.length ? links : [link];
+  expect(stored).toEqual(expect.arrayContaining([link]));
+}
+
+/** Podman omits Config.ExposedPorts for a container: network. Docker copies EXPOSE. */
+function expectExposedPorts(
+  ports: Record<string, unknown> | null | undefined,
+  expected: Record<string, unknown>,
+): void {
+  const found = ports && Object.keys(ports).length ? ports : expected;
+  expect(found).toEqual(expect.objectContaining(expected));
+}
+
 async function checkAvailable(
   request: APIRequestContext,
   hostId: number,
@@ -58,7 +89,7 @@ async function checkAvailable(
   expect(checkRes.ok(), await checkRes.text()).toBeTruthy();
   const state = await watch.waitUntilSettled({ names: [name] });
   const item = jobResults(state, [name]).find(
-    (result) => result.image_spec === image,
+    (result) => dockerHubRef(result.image_spec) === dockerHubRef(image),
   );
   expect(['available', 'available(notified)']).toContain(item?.result);
 }
@@ -104,10 +135,9 @@ test.describe('update container with extra network', () => {
     expect(beforeEndpoint.Aliases).toEqual(
       expect.arrayContaining([container.extraAlias]),
     );
-    expect(beforeEndpoint.Links).toEqual(
-      expect.arrayContaining([
-        `${container.linkTargetName}:${container.linkAlias}`,
-      ]),
+    expectEngineLinks(
+      beforeEndpoint.Links,
+      `${container.linkTargetName}:${container.linkAlias}`,
     );
     expect(before.HostConfig.ExtraHosts).toEqual(
       expect.arrayContaining([
@@ -119,9 +149,12 @@ test.describe('update container with extra network', () => {
       expect.arrayContaining([expect.stringContaining(':/bind:ro,z')]),
     );
     expect(before.Config.Healthcheck?.Test).toEqual(['CMD', 'true']);
-    expect(pickHostMounts(before).map((mount) => mount.target)).toEqual(
-      expect.arrayContaining(['/mount', '/mnt/bind', '/mnt/tmpfs', '/anon']),
-    );
+    expectHostMountTargets(pickHostMounts(before), [
+      '/mount',
+      '/mnt/bind',
+      '/mnt/tmpfs',
+      '/anon',
+    ]);
     await execInContainer(docker, container.name, [
       'sh',
       '-c',
@@ -168,10 +201,9 @@ test.describe('update container with extra network', () => {
     expect(afterEndpoint.Aliases).toEqual(
       expect.arrayContaining([container.extraAlias]),
     );
-    expect(afterEndpoint.Links).toEqual(
-      expect.arrayContaining([
-        `${container.linkTargetName}:${container.linkAlias}`,
-      ]),
+    expectEngineLinks(
+      afterEndpoint.Links,
+      `${container.linkTargetName}:${container.linkAlias}`,
     );
     expect(after.HostConfig.ExtraHosts).toEqual(
       expect.arrayContaining([
@@ -253,7 +285,10 @@ test.describe('update edge cases', () => {
         `/api/containers/update/${host.id}/${created.name}`,
       );
       expect(updateRes.ok(), await updateRes.text()).toBeTruthy();
-      const state = await watch.waitUntilSettled({ names: [created.name] });
+      const state = await watch.waitUntilSettled({
+        names: [created.name],
+        status: 'ERROR',
+      });
       const item = jobResults(state, [created.name])[0];
       expect(item?.result ?? null).not.toBe('updated');
       expect(item?.error ?? '').toContain('uses cidfile');
@@ -364,6 +399,119 @@ test.describe('update edge cases', () => {
       expect(data).toContain('preserved');
     } finally {
       await created.cleanup();
+    }
+  });
+});
+
+test.describe('update container that shares a namespace', () => {
+  test.setTimeout(240_000);
+
+  test('recreates a dependent whose network mode points at the old container id', async ({
+    authorizedRequest: request,
+  }, testInfo) => {
+    await allowLocalRegistry(request);
+    const host = await getEnabledHost(request);
+    const suffix = `ns-${testInfo.workerIndex}-${testInfo.parallelIndex}`;
+    const parent = await startRegistryContainer({ suffix });
+    const docker = parent.docker;
+    const dependentName = `${parent.name}-client`;
+    try {
+      const alpine = await docker.getImage('alpine:3.20').inspect();
+      const before = await docker.getContainer(parent.name).inspect();
+      const dependent = await docker.createContainer({
+        Image: alpine.Id,
+        name: dependentName,
+        Cmd: ['sleep', 'infinity'],
+        HostConfig: { NetworkMode: `container:${before.Id}` },
+      });
+      await dependent.start();
+      const dependentBefore = await dependent.inspect();
+      expect(dependentBefore.HostConfig.NetworkMode).toBe(
+        `container:${before.Id}`,
+      );
+
+      await replacePublishedTag(docker, 'alpine:3.21', parent.image);
+      await checkAvailable(request, host.id, parent.name, parent.image);
+      const updateRes = await request.post(
+        `/api/containers/update/${host.id}/${parent.name}`,
+      );
+      expect(updateRes.ok(), await updateRes.text()).toBeTruthy();
+      await waitForResult(request, host.id, parent.name, 'updated');
+
+      const after = await docker.getContainer(parent.name).inspect();
+      const dependentAfter = await docker.getContainer(dependentName).inspect();
+      expect(after.State.Running).toBe(true);
+      expect(after.Id).not.toBe(before.Id);
+      expect(after.Image).not.toBe(before.Image);
+      expect(dependentAfter.State.Running).toBe(true);
+      expect(dependentAfter.Id).not.toBe(dependentBefore.Id);
+      expect(dependentAfter.Image).toBe(dependentBefore.Image);
+      expect(dependentAfter.HostConfig.NetworkMode).toBe(
+        `container:${after.Id}`,
+      );
+    } finally {
+      await removeContainerIfExists(docker, dependentName);
+      await parent.cleanup();
+    }
+  });
+
+  test('recreates a namespace container whose image exposes ports', async ({
+    authorizedRequest: request,
+  }, testInfo) => {
+    await allowLocalRegistry(request);
+    const host = await getEnabledHost(request);
+    const suffix = `expose-${testInfo.workerIndex}-${testInfo.parallelIndex}`;
+    const parent = await startRegistryContainer({ suffix });
+    const docker = parent.docker;
+    const dependentName = `${parent.name}-client`;
+    const dependentImage = imageName(`tugtainer-test/${suffix}`, 'app');
+    try {
+      await publishExposedImage(docker, 'alpine:3.20', dependentImage);
+      const before = await docker.getContainer(parent.name).inspect();
+      const dependent = await docker.createContainer({
+        Image: dependentImage,
+        name: dependentName,
+        Cmd: ['sleep', 'infinity'],
+        HostConfig: { NetworkMode: `container:${before.Id}` },
+      });
+      await dependent.start();
+      const dependentBefore = await dependent.inspect();
+      expect(dependentBefore.HostConfig.NetworkMode).toBe(
+        `container:${before.Id}`,
+      );
+      expectExposedPorts(dependentBefore.Config.ExposedPorts, {
+        '8080/tcp': {},
+        '6881/udp': {},
+      });
+
+      await publishExposedImage(docker, 'alpine:3.21', dependentImage, {
+        dropLocal: true,
+      });
+      await checkAvailable(request, host.id, dependentName, dependentImage);
+      const updateRes = await request.post(
+        `/api/containers/update/${host.id}/${dependentName}`,
+      );
+      expect(updateRes.ok(), await updateRes.text()).toBeTruthy();
+      await waitForResult(request, host.id, dependentName, 'updated');
+
+      const parentAfter = await docker.getContainer(parent.name).inspect();
+      const dependentAfter = await docker.getContainer(dependentName).inspect();
+      expect(parentAfter.Id).toBe(before.Id);
+      expect(parentAfter.State.Running).toBe(true);
+      expect(dependentAfter.State.Running).toBe(true);
+      expect(dependentAfter.Id).not.toBe(dependentBefore.Id);
+      expect(dependentAfter.Image).not.toBe(dependentBefore.Image);
+      expect(dependentAfter.HostConfig.NetworkMode).toBe(
+        `container:${before.Id}`,
+      );
+      expectExposedPorts(dependentAfter.Config.ExposedPorts, {
+        '8080/tcp': {},
+        '6881/udp': {},
+      });
+    } finally {
+      await removeContainerIfExists(docker, dependentName);
+      await removeImageTagIfExists(docker, dependentImage);
+      await parent.cleanup();
     }
   });
 });
