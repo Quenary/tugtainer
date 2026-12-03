@@ -362,6 +362,7 @@ async def test_namespace_dependent_is_recreated_with_new_id(
 ) -> None:
     vpn = _inspectable("vpn", OLD_ID)
     client_container = _inspectable("client", "client-old")
+    client_container.host_config = SimpleNamespace(network_mode=f"container:{OLD_ID}")
     client = _client()
     created: list[CreateContainerRequestBodySchema] = []
 
@@ -396,6 +397,16 @@ async def test_namespace_dependent_is_recreated_with_new_id(
     _patch_successful_update(mocker, client)
     mocker.patch(f"{base_module}.get_container_config", side_effect=get_config)
     mocker.patch(f"{base_module}.diff_container_config_with_image", side_effect=diff)
+    removed: list[str] = []
+
+    async def exists(name: str) -> bool:
+        return name not in removed
+
+    async def remove(name: str) -> None:
+        removed.append(name)
+
+    client.container.exists = AsyncMock(side_effect=exists)
+    client.container.remove = AsyncMock(side_effect=remove)
 
     plan = UpdateJobPlan(
         to_update={"vpn"},
@@ -413,11 +424,11 @@ async def test_namespace_dependent_is_recreated_with_new_id(
     )
 
     assert [body.name for body in created] == ["vpn", "client"]
+    assert created[1].image == "sha256:local"
     assert created[1].networks == [f"container:{NEW_ID}"]
     assert created[1].pid == "container:untouched"
     assert created[1].ipc == "host"
-    removed = [call.args[0] for call in client.container.remove.await_args_list]
-    assert removed == ["vpn", "client"]
+    assert removed == ["client", "vpn"]
     client_result = next(result for result in results if result.name == "client")
     vpn_result = next(result for result in results if result.name == "vpn")
     assert vpn_result.result == "updated"

@@ -768,9 +768,46 @@ class RuntimeClient:
         resp = await self._request("GET", f"/images/{name_or_id}/json")
         try:
             data = await resp.json()
-            return ImageInspectResult.model_validate(data)
         finally:
             resp.close()
+        # Compat image inspect omits Config.Healthcheck. Libpod still has it,
+        # and recreate treats a matching check as inherited from the image.
+        if self._runtime_type == "podman":
+            await self._merge_podman_image_healthcheck(name_or_id, data)
+        return ImageInspectResult.model_validate(data)
+
+    async def _merge_podman_image_healthcheck(self, name_or_id: str, data: Any) -> None:
+        if not isinstance(data, dict) or not self._libpod_api_version:
+            return
+        config = data.get("Config")
+        if isinstance(config, dict) and config.get("Healthcheck"):
+            return
+        try:
+            resp = await self._request(
+                "GET",
+                f"/v{self._libpod_api_version}/libpod/images/{name_or_id}/json",
+                use_api_prefix=False,
+            )
+        except (RuntimeNotFoundError, RuntimeClientError) as exc:
+            logger.warning(
+                "Podman image healthcheck was not read for %s: %s",
+                name_or_id,
+                exc,
+            )
+            return
+        try:
+            libpod = await resp.json()
+        finally:
+            resp.close()
+        if not isinstance(libpod, dict):
+            return
+        health = libpod.get("Healthcheck")
+        if not health:
+            return
+        if not isinstance(config, dict):
+            config = {}
+            data["Config"] = config
+        config["Healthcheck"] = health
 
     async def image_exists(self, name_or_id: str) -> bool:
         try:

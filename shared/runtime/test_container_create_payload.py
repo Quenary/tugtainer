@@ -239,6 +239,72 @@ def test_create_payload_docker_1_44_keeps_mac_on_endpoint() -> None:
     assert endpoint["MacAddress"] == "02:42:ac:14:00:08"
 
 
+@pytest.mark.parametrize("swappiness", [0, -1, 10])
+def test_podman_5_omits_memory_swappiness(swappiness: int) -> None:
+    payload, _ = build_create_request(
+        _body(memory_swappiness=swappiness),
+        capabilities=RuntimeCapabilities(
+            runtime_type="podman",
+            api_version="1.41",
+            engine_version="5.7.0",
+        ),
+    )
+    assert "MemorySwappiness" not in payload.get("HostConfig", {})
+
+
+@pytest.mark.parametrize("swappiness", [0, 10])
+def test_podman_4_keeps_memory_swappiness(swappiness: int) -> None:
+    payload, _ = build_create_request(
+        _body(memory_swappiness=swappiness),
+        capabilities=RuntimeCapabilities(
+            runtime_type="podman",
+            api_version="1.40",
+            engine_version="4.9.3",
+        ),
+    )
+    assert _host(payload)["MemorySwappiness"] == swappiness
+
+
+def test_podman_without_engine_version_keeps_memory_swappiness() -> None:
+    payload, _ = build_create_request(
+        _body(memory_swappiness=10),
+        capabilities=RuntimeCapabilities(runtime_type="podman", api_version="1.41"),
+    )
+    assert _host(payload)["MemorySwappiness"] == 10
+
+
+def test_docker_keeps_memory_swappiness() -> None:
+    payload, _ = build_create_request(_body(memory_swappiness=10))
+    assert _host(payload)["MemorySwappiness"] == 10
+
+
+def test_podman_keeps_nano_cpus_without_the_derived_quota() -> None:
+    body = _body(cpus=0.5, cpu_period=100_000, cpu_quota=50_000)
+    payload, _ = build_create_request(
+        body,
+        capabilities=RuntimeCapabilities(
+            runtime_type="podman",
+            api_version="1.41",
+            engine_version="4.9.3",
+        ),
+    )
+    host = _host(payload)
+    assert host["NanoCpus"] == 500_000_000
+    assert "CpuPeriod" not in host
+    assert "CpuQuota" not in host
+
+
+def test_docker_keeps_nano_cpus_with_period_and_quota() -> None:
+    payload, _ = build_create_request(
+        _body(cpus=0.5, cpu_period=100_000, cpu_quota=50_000),
+        capabilities=RuntimeCapabilities.docker("1.48"),
+    )
+    host = _host(payload)
+    assert host["NanoCpus"] == 500_000_000
+    assert host["CpuPeriod"] == 100_000
+    assert host["CpuQuota"] == 50_000
+
+
 def test_create_payload_docker_1_43_defers_extra_networks() -> None:
     body = _body(
         networks=["main", "extra", "main"],

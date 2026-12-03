@@ -55,7 +55,24 @@ npm --prefix frontend run test:ci
 npm --prefix tests run test:all
 # Integration / E2E (if test app is already started)
 npm --prefix tests run test:docker
+# Integration / E2E against rootful Podman
+npm --prefix tests run test:podman
 ```
+
+### Rootful Podman
+
+The application suite also runs against rootful Podman. Docker keeps `/var/run/docker.sock`. Podman listens on `/run/podman/podman.sock`. The `podman` package supplies the engine. The `podman-docker` package is not used, because it replaces the Docker CLI.
+
+`tests/scripts/enable-podman-rootful.sh` enables `podman.socket` for the `docker` group, sets `docker.io` as the unqualified search registry, and marks `localhost` and `127.0.0.1` on ports 5000, 5001, and 5002 as insecure. The script does not change the Docker socket. A separate `systemctl enable` is not required.
+
+```bash
+sudo bash tests/scripts/enable-podman-rootful.sh
+npm --prefix tests run test:podman
+```
+
+The Podman suite and the Docker suite publish ports 5000–5002 and 9412, so they do not run at the same time.
+
+Compose receives an empty Docker config, so the Podman build does not get the caller's credential blob. The app receives a separate config: the private-registry fixture plus the Docker Hub entry from `~/.docker/config.json` when that entry exists. Manifest checks and the app's engine pulls then use that login. Playwright keeps an empty `DOCKER_CONFIG`, because Podman rejects the blob on push. Its Docker Hub pulls read the same file and send that login only for Hub images. The file is removed when the run ends.
 
 ## Pull Requests
 

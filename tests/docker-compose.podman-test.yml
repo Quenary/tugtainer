@@ -1,0 +1,9 @@
+# Playwright pulls Docker Hub images through the engine socket. DOCKER_CONFIG
+# stays empty: Podman rejects that credential blob on push. pullImage reads
+# this directory and sends the Docker Hub login only for Hub images.
+services:
+  playwright:
+    environment:
+      TUGTAINER_REGISTRY_CONFIG: /docker-config
+    volumes:
+      - ${TUGTAINER_APP_DOCKER_CONFIG_DIR}:/docker-config:ro

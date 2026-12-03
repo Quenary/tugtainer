@@ -4,8 +4,9 @@ services:
     working_dir: /tests
     volumes:
       - .:/tests
-      # dockerode manages sibling containers on the host engine
-      - /var/run/docker.sock:/var/run/docker.sock
+      # dockerode manages sibling containers on the host engine.
+      # Inside this container the socket stays /var/run/docker.sock.
+      - ${TUGTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
       # CI points this at the npm cache restored by setup-node. Locally it
       # stays a throwaway directory and does not touch the user's cache.
       - ${TUGTAINER_NPM_CACHE:-/tmp/tugtainer-npm-cache}:/npm-cache

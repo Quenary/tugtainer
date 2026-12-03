@@ -165,7 +165,9 @@ export async function publishFailingHealthcheck(
       tag,
       changes: [
         'CMD ["/bin/sleep", "infinity"]',
-        'HEALTHCHECK --interval=1s --timeout=1s --start-period=0s --retries=1 CMD exit 1',
+        // A start period of 0 is the Docker default. Podman rejects that
+        // value, and omitting it still makes the check fail.
+        'HEALTHCHECK --interval=1s --timeout=1s --retries=1 CMD exit 1',
       ],
     });
   } finally {

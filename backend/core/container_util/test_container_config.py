@@ -695,7 +695,7 @@ def test_inspect_config_round_trips_into_engine_create_body():
         network_settings=NetworkSettings(
             networks={
                 "appnet": NetworkEndpointSettings(
-                    aliases=["app"],
+                    aliases=["app", "web"],
                     ipam_config={"IPv4Address": "172.20.0.8"},
                     mac_address="02:42:ac:14:00:08",
                     gateway_priority=10,
@@ -743,7 +743,9 @@ def test_inspect_config_round_trips_into_engine_create_body():
     assert host["Sysctls"] == {"net.ipv4.ip_unprivileged_port_start": "0"}
     assert host["ExtraHosts"] == ["db:10.0.0.5"]
     endpoint = payload["NetworkingConfig"]["EndpointsConfig"]["appnet"]
-    assert endpoint["Aliases"] == ["app"]
+    # Inspect copies the hostname into Aliases. Recreate leaves that copy
+    # off the create body and keeps the names the user set.
+    assert endpoint["Aliases"] == ["web"]
     assert endpoint["IPAMConfig"]["IPv4Address"] == "172.20.0.8"
     assert endpoint["MacAddress"] == "02:42:ac:14:00:08"
     assert endpoint["GwPriority"] == 10

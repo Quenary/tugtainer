@@ -244,12 +244,25 @@ def _host_config(
     _set(host, "Memory", _bytes(body.memory))
     _set(host, "MemoryReservation", _bytes(body.memory_reservation))
     _set(host, "MemorySwap", _bytes(body.memory_swap))
-    _set(host, "MemorySwappiness", body.memory_swappiness)
+    # Inspect reports a swappiness value even when the container never set
+    # one. Podman 5 and newer pass that value to crun, which rejects it on
+    # cgroup v2. Older Podman and Docker still receive the value from inspect.
+    swappiness = body.memory_swappiness
+    if capabilities.podman_engine_at_least("5"):
+        swappiness = None
+    _set(host, "MemorySwappiness", swappiness)
     _set(host, "KernelMemory", _bytes(body.kernel_memory))
     if body.cpus is not None:
         host["NanoCpus"] = round(body.cpus * 1_000_000_000)
-    _set(host, "CpuPeriod", body.cpu_period)
-    _set(host, "CpuQuota", body.cpu_quota)
+    # Inspect echoes CpuPeriod and CpuQuota for a NanoCpus limit. Podman
+    # rejects that pair on create. NanoCpus is the limit; Docker still gets both.
+    period = body.cpu_period
+    quota = body.cpu_quota
+    if capabilities.runtime_type == "podman" and body.cpus is not None:
+        period = None
+        quota = None
+    _set(host, "CpuPeriod", period)
+    _set(host, "CpuQuota", quota)
     _set(host, "CpuRealtimePeriod", body.cpu_rt_period)
     _set(host, "CpuRealtimeRuntime", body.cpu_rt_runtime)
     _set(host, "CpuShares", body.cpu_shares)

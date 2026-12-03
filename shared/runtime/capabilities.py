@@ -102,6 +102,19 @@ class RuntimeCapabilities:
             f"({self._podman_description()}); Podman {minimum} or newer is required"
         )
 
+    def podman_engine_at_least(self, minimum: str) -> bool:
+        """True when this Podman engine version is at least ``minimum``.
+
+        Docker is false. An unknown engine version is false, so callers
+        keep the current payload until a version is known.
+        """
+        if self.runtime_type != "podman":
+            return False
+        parsed = _parse(self.engine_version)
+        if parsed is None:
+            return False
+        return parsed >= version.parse(minimum)
+
     def _podman_at_least(self, minimum: str) -> bool:
         floor = version.parse(minimum)
         for raw in (self.engine_version, self.libpod_api_version):
