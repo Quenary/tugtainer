@@ -1,6 +1,32 @@
 # CHANGELOG
 
 
+## v2.1.1 (2026-12-03)
+
+### Bug Fixes
+
+- Handle exposed ports correctly based on network mode during container recreation
+  ([`9b1543e`](https://github.com/Quenary/tugtainer/commit/9b1543e74eac81465dc4d29c53e5d608f4627078))
+
+- Keep device requests when recreating a container
+  ([`22d3af0`](https://github.com/Quenary/tugtainer/commit/22d3af09a25ab9f491d87177c0f13713784e2432))
+
+- Recreate dependents that share a replaced container namespace
+  ([`a699f87`](https://github.com/Quenary/tugtainer/commit/a699f871db13953b1e036937fc59e6954dbb9bb6))
+
+- **backend**: Mark host update failed when a container fails
+  ([`a18e38d`](https://github.com/Quenary/tugtainer/commit/a18e38dca129d3b56b0decf6d217b94f4142aa79))
+
+- **runtime**: Omit MemorySwappiness when recreating on Podman 5+
+  ([`9d078a5`](https://github.com/Quenary/tugtainer/commit/9d078a51a83a962a99403523d7ba26ab770ed007))
+
+- **runtime**: Recreate containers on Podman without changing Docker create
+  ([`1dc8637`](https://github.com/Quenary/tugtainer/commit/1dc86373a440eb705f420ce207eb586d65ce38e9))
+
+- **runtime**: Treat gateway priority 0 as unset
+  ([`8ea57f6`](https://github.com/Quenary/tugtainer/commit/8ea57f694d9373f4f6513998904b20e0c94fd354))
+
+
 ## v2.1.0 (2026-11-20)
 
 ### Bug Fixes
