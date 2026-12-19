@@ -81,6 +81,7 @@ AUTH:
     - At least one lowercase
     - At least one uppercase
     - At least one numeric
+  PASSWORD_INVALID: The password must be 8–64 characters long and contain a lowercase letter, an uppercase letter and a number.
   SIGNIN_WITH_OIDC: Sign-in with OIDC
   SETUP_CODE: Setup code
   SETUP_HINT: A one-time setup code was written to the container logs. It is valid for 5 minutes. If it expired, restart the container.
