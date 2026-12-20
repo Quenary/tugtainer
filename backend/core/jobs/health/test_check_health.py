@@ -39,7 +39,7 @@ async def test_do_check_host_health_inserts_missing_container(mocker: MockerFixt
     agent_container = SimpleNamespace(
         id="c1",
         name="test_container",
-        state=SimpleNamespace(health=SimpleNamespace()),
+        state=SimpleNamespace(status="running", health=SimpleNamespace()),
     )
     host_client.container.list = AsyncMock(return_value=[agent_container])
     client_manager_mock.get_host_client.return_value = host_client
@@ -89,7 +89,7 @@ async def test_do_check_host_health_skips_hidden_container(mocker: MockerFixture
     hidden = SimpleNamespace(
         id="c1",
         name="hidden",
-        state=SimpleNamespace(health=SimpleNamespace()),
+        state=SimpleNamespace(status="running", health=SimpleNamespace()),
         config=SimpleNamespace(labels={TUGTAINER_HIDDEN_LABEL: "true"}),
     )
     host_client.container.list = AsyncMock(return_value=[hidden])
@@ -126,7 +126,7 @@ async def test_do_check_host_health_skips_container_without_healthcheck(
     agent_container = SimpleNamespace(
         id="c1",
         name="no_hc_container",
-        state=SimpleNamespace(health=None),
+        state=SimpleNamespace(status="running", health=None),
     )
     host_client.container.list = AsyncMock(return_value=[agent_container])
     client_manager_mock.get_host_client.return_value = host_client
@@ -174,7 +174,7 @@ async def test_do_check_host_health_unhealthy_triggers_restart_and_notification(
     agent_container = SimpleNamespace(
         id="c1",
         name="unhealthy_app",
-        state=SimpleNamespace(health=SimpleNamespace()),
+        state=SimpleNamespace(status="running", health=SimpleNamespace()),
     )
     host_client.container.list = AsyncMock(return_value=[agent_container])
     host_client.container.restart = AsyncMock()
@@ -253,7 +253,7 @@ async def test_do_check_host_health_healthy_resets_state(
     agent_container = SimpleNamespace(
         id="c1",
         name=container_name,
-        state=SimpleNamespace(health=SimpleNamespace()),
+        state=SimpleNamespace(status="running", health=SimpleNamespace()),
     )
     host_client.container.list = AsyncMock(return_value=[agent_container])
     client_manager_mock.get_host_client.return_value = host_client
@@ -283,6 +283,275 @@ async def test_do_check_host_health_healthy_resets_state(
         )
     else:
         send_notif_mock.assert_not_called()
+
+
+def _host_health_session(
+    mocker: MockerFixture,
+    host: SimpleNamespace,
+    db_containers: list[SimpleNamespace],
+    existing_state: ContainerHealthState | None,
+) -> tuple[AsyncMock, MagicMock]:
+    session = AsyncMock()
+    session.get.return_value = host
+    session.add = MagicMock()
+
+    db_containers_mock = MagicMock()
+    db_containers_mock.scalars.return_value.all.return_value = db_containers
+
+    state_mock_result = MagicMock()
+    state_mock_result.scalar_one_or_none.return_value = existing_state
+    session.execute.side_effect = [db_containers_mock, state_mock_result]
+
+    patch_async_session(mocker, base_module, session)
+    return session, state_mock_result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_status", ["exited", "paused", "restarting"])
+async def test_do_check_host_health_resets_non_running_container(
+    mocker: MockerFixture,
+    runtime_status: str,
+):
+    host = SimpleNamespace(id=1, name="host1", enabled=True, container_hc_timeout=60)
+    db_container = SimpleNamespace(id=1, name="stopped_app", healthcheck_timeout=30)
+    existing_state = ContainerHealthState(
+        host_id=1,
+        container_id=1,
+        consecutive_failures=12,
+        restart_attempts=2,
+        is_notified=True,
+    )
+    session, _ = _host_health_session(mocker, host, [db_container], existing_state)
+
+    client_manager_mock = mocker.patch(f"{base_module}.AgentClientManager")
+    host_client = MagicMock()
+    agent_container = SimpleNamespace(
+        id="c1",
+        name="stopped_app",
+        state=SimpleNamespace(
+            status=runtime_status,
+            health=SimpleNamespace(status="unhealthy"),
+        ),
+    )
+    host_client.container.list = AsyncMock(return_value=[agent_container])
+    host_client.container.restart = AsyncMock()
+    client_manager_mock.get_host_client.return_value = host_client
+
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=1)
+    send_notif_mock = mocker.patch(
+        f"{base_module}._send_health_notifications", AsyncMock()
+    )
+    insert_mock = AsyncMock()
+    mocker.patch(f"{base_module}.insert_or_update_container", insert_mock)
+
+    await _do_check_host_health(1)
+
+    assert existing_state.consecutive_failures == 0
+    assert existing_state.restart_attempts == 0
+    assert existing_state.is_notified is False
+    insert_mock.assert_not_called()
+    session.add.assert_not_called()
+    host_client.container.restart.assert_not_called()
+    send_notif_mock.assert_not_called()
+    session.commit.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_do_check_host_health_skips_insert_for_unknown_stopped_container(
+    mocker: MockerFixture,
+):
+    host = SimpleNamespace(id=1, name="host1", enabled=True, container_hc_timeout=60)
+    session, _ = _host_health_session(mocker, host, [], None)
+
+    client_manager_mock = mocker.patch(f"{base_module}.AgentClientManager")
+    host_client = MagicMock()
+    agent_container = SimpleNamespace(
+        id="c1",
+        name="unknown_stopped",
+        state=SimpleNamespace(
+            status="exited",
+            health=SimpleNamespace(status="unhealthy"),
+        ),
+    )
+    host_client.container.list = AsyncMock(return_value=[agent_container])
+    client_manager_mock.get_host_client.return_value = host_client
+
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=1)
+    insert_mock = AsyncMock()
+    mocker.patch(f"{base_module}.insert_or_update_container", insert_mock)
+
+    await _do_check_host_health(1)
+
+    insert_mock.assert_not_called()
+    session.add.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_do_check_host_health_no_recovery_after_stopped_reset(
+    mocker: MockerFixture,
+):
+    host = SimpleNamespace(id=1, name="host1", enabled=True, container_hc_timeout=60)
+    db_container = SimpleNamespace(id=1, name="recovering_app", healthcheck_timeout=30)
+    existing_state = ContainerHealthState(
+        host_id=1,
+        container_id=1,
+        consecutive_failures=5,
+        restart_attempts=1,
+        is_notified=True,
+    )
+
+    session = AsyncMock()
+    session.get.return_value = host
+    session.add = MagicMock()
+    db_containers_mock = MagicMock()
+    db_containers_mock.scalars.return_value.all.return_value = [db_container]
+    state_mock_result = MagicMock()
+    state_mock_result.scalar_one_or_none.return_value = existing_state
+    session.execute.side_effect = [
+        db_containers_mock,
+        state_mock_result,
+        db_containers_mock,
+        state_mock_result,
+    ]
+    patch_async_session(mocker, base_module, session)
+
+    client_manager_mock = mocker.patch(f"{base_module}.AgentClientManager")
+    host_client = MagicMock()
+    stopped = SimpleNamespace(
+        id="c1",
+        name="recovering_app",
+        state=SimpleNamespace(
+            status="exited",
+            health=SimpleNamespace(status="unhealthy"),
+        ),
+    )
+    running = SimpleNamespace(
+        id="c1",
+        name="recovering_app",
+        state=SimpleNamespace(
+            status="running",
+            health=SimpleNamespace(status="healthy"),
+        ),
+    )
+    host_client.container.list = AsyncMock(side_effect=[[stopped], [running]])
+    client_manager_mock.get_host_client.return_value = host_client
+
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=2)
+    mocker.patch(
+        f"{base_module}.get_container_health_status_str", return_value="healthy"
+    )
+    send_notif_mock = mocker.patch(
+        f"{base_module}._send_health_notifications", AsyncMock()
+    )
+
+    await _do_check_host_health(1)
+    await _do_check_host_health(1)
+
+    assert existing_state.consecutive_failures == 0
+    assert existing_state.is_notified is False
+    send_notif_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_do_check_host_health_zero_notify_threshold_disables_notifications(
+    mocker: MockerFixture,
+):
+    host = SimpleNamespace(id=1, name="host1", enabled=True, container_hc_timeout=60)
+    db_container = SimpleNamespace(id=1, name="unhealthy_app", healthcheck_timeout=30)
+    existing_state = ContainerHealthState(
+        host_id=1,
+        container_id=1,
+        consecutive_failures=2,
+        restart_attempts=0,
+        is_notified=False,
+    )
+    _host_health_session(mocker, host, [db_container], existing_state)
+
+    client_manager_mock = mocker.patch(f"{base_module}.AgentClientManager")
+    host_client = MagicMock()
+    agent_container = SimpleNamespace(
+        id="c1",
+        name="unhealthy_app",
+        state=SimpleNamespace(status="running", health=SimpleNamespace()),
+    )
+    host_client.container.list = AsyncMock(return_value=[agent_container])
+    host_client.container.restart = AsyncMock()
+    client_manager_mock.get_host_client.return_value = host_client
+
+    def mock_settings(key: ESettingKey):
+        if key == ESettingKey.HEALTH_MONITOR_N_TO_RESTART:
+            return -1
+        if key == ESettingKey.HEALTH_MONITOR_N_TO_NTFY:
+            return 0
+        if key == ESettingKey.HEALTH_MONITOR_RESTART_ATTEMPTS:
+            return 3
+        return None
+
+    mocker.patch(f"{base_module}.SettingsStorage.get", side_effect=mock_settings)
+    mocker.patch(
+        f"{base_module}.get_container_health_status_str", return_value="unhealthy"
+    )
+    send_notif_mock = mocker.patch(
+        f"{base_module}._send_health_notifications", AsyncMock()
+    )
+
+    await _do_check_host_health(1)
+
+    assert existing_state.consecutive_failures == 3
+    assert existing_state.is_notified is False
+    send_notif_mock.assert_not_called()
+    host_client.container.restart.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_do_check_host_health_zero_restart_attempts_disables_restarts(
+    mocker: MockerFixture,
+):
+    host = SimpleNamespace(id=1, name="host1", enabled=True, container_hc_timeout=60)
+    db_container = SimpleNamespace(id=1, name="unhealthy_app", healthcheck_timeout=30)
+    existing_state = ContainerHealthState(
+        host_id=1,
+        container_id=1,
+        consecutive_failures=0,
+        restart_attempts=0,
+        is_notified=False,
+    )
+    _host_health_session(mocker, host, [db_container], existing_state)
+
+    client_manager_mock = mocker.patch(f"{base_module}.AgentClientManager")
+    host_client = MagicMock()
+    agent_container = SimpleNamespace(
+        id="c1",
+        name="unhealthy_app",
+        state=SimpleNamespace(status="running", health=SimpleNamespace()),
+    )
+    host_client.container.list = AsyncMock(return_value=[agent_container])
+    host_client.container.restart = AsyncMock()
+    client_manager_mock.get_host_client.return_value = host_client
+
+    def mock_settings(key: ESettingKey):
+        if key == ESettingKey.HEALTH_MONITOR_N_TO_RESTART:
+            return 1
+        if key == ESettingKey.HEALTH_MONITOR_N_TO_NTFY:
+            return 3
+        if key == ESettingKey.HEALTH_MONITOR_RESTART_ATTEMPTS:
+            return 0
+        return None
+
+    mocker.patch(f"{base_module}.SettingsStorage.get", side_effect=mock_settings)
+    mocker.patch(
+        f"{base_module}.get_container_health_status_str", return_value="unhealthy"
+    )
+    send_notif_mock = mocker.patch(
+        f"{base_module}._send_health_notifications", AsyncMock()
+    )
+
+    await _do_check_host_health(1)
+
+    assert existing_state.consecutive_failures == 1
+    assert existing_state.restart_attempts == 0
+    host_client.container.restart.assert_not_called()
+    send_notif_mock.assert_not_called()
 
 
 @pytest.mark.asyncio

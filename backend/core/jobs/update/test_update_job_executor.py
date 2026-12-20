@@ -9,7 +9,11 @@ from backend.core.jobs.update.update_job_plan_builder import UpdateJobPlan
 from backend.enums.hook_name_enum import EHookName
 from shared.agent_protocol import AGENT_UPGRADE_MESSAGE, AgentProtocol
 from shared.runtime.runtime_errors import RuntimePreflightError
-from shared.runtime.runtime_models import RuntimeVersion
+from shared.runtime.runtime_models import (
+    ContainerInspectResult,
+    ImageInspectResult,
+    RuntimeVersion,
+)
 from shared.schemas.container_schemas import CreateContainerRequestBodySchema
 
 base_module = "backend.core.jobs.update.update_job_executor"
@@ -78,6 +82,286 @@ async def test_pre_update_hook_failure_skips_stop(mocker: MockerFixture) -> None
     client.container.stop.assert_not_called()
     assert results[0].result == "failed"
     assert results[0].error == "hook failed"
+
+
+IMAGE_ID = "sha256:61c85c01de8f04200a01a42dadf9a23ff9961ee37bb12fdb6d6634034e4cb902"
+
+
+@pytest.mark.asyncio
+async def test_image_id_is_resolved_before_pull(mocker: MockerFixture) -> None:
+    container = SimpleNamespace(
+        name="web",
+        image=IMAGE_ID,
+        config=SimpleNamespace(image=IMAGE_ID),
+        state=SimpleNamespace(status="running", health=None),
+    )
+    local_image = ImageInspectResult(
+        id=IMAGE_ID,
+        repo_tags=[
+            "portainer/portainer-ce:latest",
+            "portainer/portainer-ce:lts",
+            "portainer/portainer-ce:2.45.6",
+        ],
+        repo_digests=[
+            "portainer/portainer-ce@sha256:"
+            "18616fff2998f8ca0e8ebe7f028658ae1682859cf43f212f81a849c1093ad639"
+        ],
+    )
+    client = MagicMock()
+    client.image.inspect = AsyncMock(return_value=local_image)
+    client.image.pull = AsyncMock(side_effect=RuntimeError("stop after pull"))
+    client.container.inspect = AsyncMock(return_value=container)
+    client.container.stop = AsyncMock()
+    client.container.start = AsyncMock()
+    client.container.exists = AsyncMock(return_value=True)
+    client.public.version = AsyncMock(
+        return_value=AgentProtocol(version="dev", protocol=2)
+    )
+
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=0)
+    mocker.patch(f"{base_module}.asyncio.sleep", new=AsyncMock())
+    mocker.patch(f"{base_module}.Config.ALLOW_HOOKS", False)
+    mocker.patch(
+        f"{base_module}.get_container_config",
+        return_value=(MagicMock(), []),
+    )
+    mocker.patch(
+        f"{base_module}.update_containers_data_after_execution",
+        new=AsyncMock(),
+    )
+
+    plan = UpdateJobPlan(
+        to_update={"web"},
+        affected=set(),
+        order=["web"],
+        healthcheck_timeouts={"web": 1},
+    )
+    await execute_update_job(
+        client,
+        SimpleNamespace(id=1, name="host"),  # type: ignore[arg-type]
+        [container],  # type: ignore[list-item]
+        plan,
+        docker_version=None,
+    )
+
+    pulled = client.image.pull.await_args.args[0]
+    assert pulled.image == "portainer/portainer-ce:lts"
+
+
+@pytest.mark.asyncio
+async def test_unresolved_image_id_does_not_pull(mocker: MockerFixture) -> None:
+    container = SimpleNamespace(
+        name="web",
+        image=IMAGE_ID,
+        config=SimpleNamespace(image=IMAGE_ID),
+        state=SimpleNamespace(status="running", health=None),
+    )
+    client = MagicMock()
+    client.image.inspect = AsyncMock(
+        return_value=ImageInspectResult(id=IMAGE_ID, repo_tags=[], repo_digests=[])
+    )
+    client.image.pull = AsyncMock()
+    client.container.inspect = AsyncMock(return_value=container)
+    client.container.stop = AsyncMock()
+    client.container.start = AsyncMock()
+    client.container.exists = AsyncMock(return_value=True)
+    client.public.version = AsyncMock(
+        return_value=AgentProtocol(version="dev", protocol=2)
+    )
+
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=0)
+    mocker.patch(f"{base_module}.asyncio.sleep", new=AsyncMock())
+    mocker.patch(f"{base_module}.Config.ALLOW_HOOKS", False)
+    mocker.patch(
+        f"{base_module}.get_container_config",
+        return_value=(MagicMock(), []),
+    )
+    mocker.patch(
+        f"{base_module}.update_containers_data_after_execution",
+        new=AsyncMock(),
+    )
+
+    plan = UpdateJobPlan(
+        to_update={"web"},
+        affected=set(),
+        order=["web"],
+        healthcheck_timeouts={"web": 1},
+    )
+    results = await execute_update_job(
+        client,
+        SimpleNamespace(id=1, name="host"),  # type: ignore[arg-type]
+        [container],  # type: ignore[list-item]
+        plan,
+        docker_version=None,
+    )
+
+    client.image.pull.assert_not_called()
+    assert results[0].result == "failed"
+    assert results[0].error is not None
+    assert "Cannot resolve image ID" in results[0].error
+
+
+@pytest.mark.asyncio
+async def test_image_id_update_recreates_from_resolved_tag(
+    mocker: MockerFixture,
+) -> None:
+    container = ContainerInspectResult.model_validate(
+        {
+            "id": "c1",
+            "name": "web",
+            "image": IMAGE_ID,
+            "config": {"image": IMAGE_ID},
+            "state": {"status": "running"},
+            "host_config": {},
+        }
+    )
+    local_image = ImageInspectResult.model_validate(
+        {
+            "id": IMAGE_ID,
+            "repo_tags": [
+                "portainer/portainer-ce:latest",
+                "portainer/portainer-ce:lts",
+            ],
+            "repo_digests": [
+                "portainer/portainer-ce@sha256:"
+                "18616fff2998f8ca0e8ebe7f028658ae1682859cf43f212f81a849c1093ad639"
+            ],
+            "config": {"labels": {}},
+        }
+    )
+    remote_image = ImageInspectResult.model_validate(
+        {
+            "id": "sha256:remote",
+            "repo_tags": ["portainer/portainer-ce:lts"],
+            "config": {"labels": {}},
+        }
+    )
+    client = _client()
+    client.image.inspect = AsyncMock(return_value=local_image)
+    client.image.pull = AsyncMock(return_value=remote_image)
+    created: list[CreateContainerRequestBodySchema] = []
+
+    async def create(body: CreateContainerRequestBodySchema) -> ContainerInspectResult:
+        created.append(body)
+        return ContainerInspectResult.model_validate(
+            {
+                "id": "c2",
+                "name": "web",
+                "image": remote_image.id,
+                "config": {"image": body.image},
+                "state": {"status": "running", "health": {"status": "healthy"}},
+            }
+        )
+
+    client.container.create = AsyncMock(side_effect=create)
+    client.container.inspect = AsyncMock(return_value=container)
+    _patch_successful_update(mocker, client)
+    mocker.patch(
+        f"{base_module}.disconnect_all_networks",
+        new=AsyncMock(),
+    )
+
+    plan = UpdateJobPlan(
+        to_update={"web"},
+        affected=set(),
+        order=["web"],
+        healthcheck_timeouts={"web": 1},
+    )
+    results = await execute_update_job(
+        client,
+        SimpleNamespace(id=1, name="host"),  # type: ignore[arg-type]
+        [container],
+        plan,
+        docker_version=None,
+    )
+
+    assert results[0].result == "updated"
+    assert created[0].image == "portainer/portainer-ce:lts"
+
+
+@pytest.mark.asyncio
+async def test_image_id_rollback_keeps_previous_image_id(
+    mocker: MockerFixture,
+) -> None:
+    container = ContainerInspectResult.model_validate(
+        {
+            "id": "c1",
+            "name": "web",
+            "image": IMAGE_ID,
+            "config": {"image": IMAGE_ID},
+            "state": {"status": "running"},
+            "host_config": {},
+        }
+    )
+    local_image = ImageInspectResult.model_validate(
+        {
+            "id": IMAGE_ID,
+            "repo_tags": ["portainer/portainer-ce:lts"],
+            "repo_digests": [
+                "portainer/portainer-ce@sha256:"
+                "18616fff2998f8ca0e8ebe7f028658ae1682859cf43f212f81a849c1093ad639"
+            ],
+            "config": {"labels": {}},
+        }
+    )
+    remote_image = ImageInspectResult.model_validate(
+        {
+            "id": "sha256:remote",
+            "repo_tags": ["portainer/portainer-ce:lts"],
+            "config": {"labels": {}},
+        }
+    )
+    client = _client()
+    client.image.inspect = AsyncMock(return_value=local_image)
+    client.image.pull = AsyncMock(return_value=remote_image)
+    client.image.tag = AsyncMock(side_effect=Exception("tag failed"))
+    created: list[CreateContainerRequestBodySchema] = []
+
+    async def create(body: CreateContainerRequestBodySchema) -> ContainerInspectResult:
+        created.append(body)
+        return ContainerInspectResult.model_validate(
+            {
+                "id": "c2",
+                "name": "web",
+                "image": remote_image.id,
+                "config": {"image": body.image},
+                "state": {"status": "running", "health": {"status": "healthy"}},
+            }
+        )
+
+    client.container.create = AsyncMock(side_effect=create)
+    _patch_successful_update(mocker, client)
+    health_checks = {"count": 0}
+
+    async def healthy(_client, inspected, _timeout):
+        health_checks["count"] += 1
+        return health_checks["count"] > 1, inspected
+
+    mocker.patch(f"{base_module}.wait_for_container_healthy", side_effect=healthy)
+    mocker.patch(
+        f"{base_module}.disconnect_all_networks",
+        new=AsyncMock(),
+    )
+
+    plan = UpdateJobPlan(
+        to_update={"web"},
+        affected=set(),
+        order=["web"],
+        healthcheck_timeouts={"web": 1},
+    )
+    results = await execute_update_job(
+        client,
+        SimpleNamespace(id=1, name="host"),  # type: ignore[arg-type]
+        [container],
+        plan,
+        docker_version=None,
+    )
+
+    assert results[0].result == "rolled_back"
+    assert [body.image for body in created] == [
+        "portainer/portainer-ce:lts",
+        IMAGE_ID,
+    ]
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,10 @@ from backend.core.container_util.get_container_image_spec import (
     get_container_image_spec,
 )
 from backend.core.container_util.is_running_container import is_running_container
+from backend.core.container_util.resolve_container_image_spec import (
+    is_image_id,
+    resolve_image_spec,
+)
 from backend.core.container_util.wait_for_container_healthy import (
     wait_for_container_healthy,
 )
@@ -168,6 +172,11 @@ async def execute_update_job(
                 else:
                     raise Exception("No image id or image spec specified")
                 item.local_image = local_image
+                resolved_spec = resolve_image_spec(
+                    item.image_spec, local_image, item.container.image
+                )
+                if resolved_spec:
+                    item.image_spec = resolved_spec
             except Exception as e:
                 logger.exception(f"Failed to get local image for {item.name}")
                 _fail_selected(item, e)
@@ -175,6 +184,12 @@ async def execute_update_job(
             # Pull new image
             try:
                 logger.info(f"Pulling image for {item.name}")
+                if item.image_spec and is_image_id(
+                    item.image_spec, item.container.image
+                ):
+                    raise Exception(
+                        f"Cannot resolve image ID {item.image_spec} to a repository tag"
+                    )
                 remote_image = await client.image.pull(
                     PullImageRequestBodySchema(image=cast(str, item.image_spec))
                 )
@@ -197,6 +212,17 @@ async def execute_update_job(
                     capabilities = RuntimeCapabilities.from_version(docker_version)
                     build_create_request(config, capabilities=capabilities)
                     build_create_request(merged, capabilities=capabilities)
+                original_spec = get_container_image_spec(item.container)
+                if (
+                    original_spec
+                    and item.image_spec
+                    and merged is not None
+                    and is_image_id(original_spec, item.container.image)
+                ):
+                    # The forward recreate follows the pulled tag. config stays
+                    # on the previous image ID for rollback and for a skipped
+                    # update that still has to recreate a namespace dependent.
+                    merged.image = item.image_spec
                 item.config = config
                 item.merged_config = merged
                 item.network_connects = network_connects

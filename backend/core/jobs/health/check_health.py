@@ -16,6 +16,7 @@ from backend.core.container_util.container_labels import exclude_hidden_containe
 from backend.core.container_util.get_container_health_status_str import (
     get_container_health_status_str,
 )
+from backend.core.container_util.is_running_container import is_running_container
 from backend.core.container_util.wait_for_container_healthy import (
     wait_for_container_healthy,
 )
@@ -107,17 +108,17 @@ async def _do_check_host_health(host_id: int) -> None:
         logger.exception(f"Failed to fetch containers from host {host_id}")
         return
 
-    n_to_restart = int(
-        SettingsStorage.get(ESettingKey.HEALTH_MONITOR_N_TO_RESTART)
-        or DEFAULT_HEALTH_MONITOR_N_TO_RESTART
+    n_to_restart = _health_monitor_int_setting(
+        ESettingKey.HEALTH_MONITOR_N_TO_RESTART,
+        DEFAULT_HEALTH_MONITOR_N_TO_RESTART,
     )
-    n_to_ntfy = int(
-        SettingsStorage.get(ESettingKey.HEALTH_MONITOR_N_TO_NTFY)
-        or DEFAULT_HEALTH_MONITOR_N_TO_NTFY
+    n_to_ntfy = _health_monitor_int_setting(
+        ESettingKey.HEALTH_MONITOR_N_TO_NTFY,
+        DEFAULT_HEALTH_MONITOR_N_TO_NTFY,
     )
-    max_restarts = int(
-        SettingsStorage.get(ESettingKey.HEALTH_MONITOR_RESTART_ATTEMPTS)
-        or DEFAULT_HEALTH_MONITOR_RESTART_ATTEMPTS
+    max_restarts = _health_monitor_int_setting(
+        ESettingKey.HEALTH_MONITOR_RESTART_ATTEMPTS,
+        DEFAULT_HEALTH_MONITOR_RESTART_ATTEMPTS,
     )
 
     notifications_batch: list[HealthMonitorNotificationBatchItem] = []
@@ -126,6 +127,13 @@ async def _do_check_host_health(host_id: int) -> None:
         # Skip containers that don't have healthcheck
         if not cont.state or not cont.state.health:
             logger.debug(f"Container {cont.name} has no healthcheck, skipping")
+            continue
+
+        # Docker retains the last health status while the container is not running.
+        if not is_running_container(cont):
+            db_c = db_container_map.get(cast(str, cont.name))
+            if db_c:
+                await _reset_stopped_container_health_state(db_c.id)
             continue
 
         # Get matching DB container
@@ -230,6 +238,36 @@ async def _do_check_host_health(host_id: int) -> None:
 
     if notifications_batch:
         await _send_health_notifications(host.name, notifications_batch)
+
+
+def _health_monitor_int_setting(key: ESettingKey, default: str) -> int:
+    raw = SettingsStorage.get(key)
+    if raw is None:
+        return int(default)
+    return int(raw)
+
+
+async def _reset_stopped_container_health_state(container_id: int) -> None:
+    async with async_session_maker() as session:
+        state: ContainerHealthState | None = (
+            await session.execute(
+                select(ContainerHealthState).where(
+                    ContainerHealthState.container_id == container_id
+                )
+            )
+        ).scalar_one_or_none()
+        if not state:
+            return
+        if (
+            state.consecutive_failures == 0
+            and state.restart_attempts == 0
+            and not state.is_notified
+        ):
+            return
+        state.consecutive_failures = 0
+        state.restart_attempts = 0
+        state.is_notified = False
+        await session.commit()
 
 
 async def _send_health_notifications(

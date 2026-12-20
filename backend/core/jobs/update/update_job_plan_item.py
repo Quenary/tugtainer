@@ -26,7 +26,7 @@ class UpdateJobPlanItem:
     """
 
     container: ContainerInspectResult
-    image_spec: Final[str | None] = None
+    image_spec: str | None = None
     was_running: Final[bool | None] = None
     config: CreateContainerRequestBodySchema | None = None
     merged_config: CreateContainerRequestBodySchema | None = None

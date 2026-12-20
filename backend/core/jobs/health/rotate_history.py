@@ -18,9 +18,11 @@ async def rotate_health_history() -> None:
     """
     Delete old health history records based on HEALTH_MONITOR_HISTORY_DAYS.
     """
-    days = int(
-        SettingsStorage.get(ESettingKey.HEALTH_MONITOR_HISTORY_DAYS)
-        or DEFAULT_HEALTH_MONITOR_HISTORY_DAYS
+    raw_days = SettingsStorage.get(ESettingKey.HEALTH_MONITOR_HISTORY_DAYS)
+    days = (
+        int(raw_days)
+        if raw_days is not None
+        else int(DEFAULT_HEALTH_MONITOR_HISTORY_DAYS)
     )
     if days <= 0:
         return

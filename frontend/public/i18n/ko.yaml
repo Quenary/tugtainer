@@ -81,6 +81,7 @@ AUTH:
     - 소문자 최소 1자
     - 대문자 최소 1자
     - 숫자 최소 1자
+  PASSWORD_INVALID: 비밀번호는 8~64자이며 소문자, 대문자, 숫자를 각각 1자 이상 포함해야 합니다.
   SIGNIN_WITH_OIDC: OIDC로 로그인
   SETUP_CODE: 설정 코드
   SETUP_HINT: 일회용 설정 코드가 컨테이너 로그에 기록되었습니다. 5분 동안 유효합니다. 만료되었다면 컨테이너를 다시 시작하세요.
@@ -371,16 +372,16 @@ SETTINGS:
       LINK: https://github.com/Quenary/tugtainer/blob/main/docs/NOTIFICATIONS.md
     HEALTH_MONITOR_N_TO_RESTART:
       LABEL: 재시작 전 Healthcheck 실패 횟수
-      HINT: 컨테이너 재시작을 시도하기 전 연속 Unhealthy 확인 횟수입니다. 0 미만이면 재시작하지 않습니다.
+      HINT: 컨테이너 재시작을 시도하기 전 연속 Unhealthy 확인 횟수입니다. 1 미만이면 재시작하지 않습니다.
     HEALTH_MONITOR_N_TO_NTFY:
       LABEL: 알림 전송 전 Healthcheck 실패 횟수
-      HINT: 알림을 전송하기 전 연속 Unhealthy 확인 횟수입니다. 0 미만이면 알림을 보내지 않습니다.
+      HINT: 알림을 전송하기 전 연속 Unhealthy 확인 횟수입니다. 1 미만이면 알림을 보내지 않습니다.
     HEALTH_MONITOR_RESTART_ATTEMPTS:
       LABEL: 최대 재시작 시도 횟수
       HINT: Unhealthy 컨테이너의 최대 재시작 시도 횟수입니다.
     HEALTH_MONITOR_HISTORY_DAYS:
       LABEL: Healthcheck 기록 보관 기간(일)
-      HINT: Healthcheck 확인 기록을 보관할 일수입니다. 0 미만이면 삭제하지 않고 영구 보관합니다.
+      HINT: Healthcheck 확인 기록을 보관할 일수입니다. 0 이하이면 삭제하지 않고 영구 보관합니다.
     SEND_TEST_NOTIFICATION: 테스트 알림 보내기
 
 HEALTH_HISTORY:

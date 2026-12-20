@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 from pytest_mock import MockerFixture
 
@@ -13,6 +14,7 @@ from backend.core.jobs.check.check_util import (
     _docker_registry_auth,
     _registry_get_json,
     assess_image_update,
+    fetch_remote_config_blob,
     filter_containers_by_check_enabled,
     get_image_remote_digest,
     get_registry_bearer_token,
@@ -915,6 +917,138 @@ async def test_get_remote_image_metadata_reuses_bearer_token_for_the_blob(
     blob_headers = session.get.call_args_list[2].kwargs["headers"]
     assert blob_headers["Authorization"] == "Bearer tok"
     assert "application/vnd.oci.image.config.v1+json" in blob_headers["Accept"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_remote_config_blob_authenticates_after_anonymous_429(
+    mocker: MockerFixture,
+):
+    throttled = _mock_json_response(429, {})
+    throttled.raise_for_status = MagicMock(side_effect=_too_many_requests())
+    challenge = _mock_head_response(
+        401,
+        {
+            "WWW-Authenticate": 'Bearer realm="https://auth.example/token",service="ghcr"'
+        },
+    )
+    manifest = _mock_json_response(
+        200,
+        {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {"digest": "sha256:config"},
+        },
+    )
+    blob = _mock_json_response(200, {"created": "2024-05-01T00:00:00Z", "config": {}})
+    responses = iter([throttled, manifest, blob])
+    sent: list[dict[str, str]] = []
+
+    def _get(url: str, headers: dict[str, str], **_kwargs):
+        sent.append(dict(headers))
+        return next(responses)
+
+    session = MagicMock()
+    session.get = MagicMock(side_effect=_get)
+    session.head = MagicMock(return_value=challenge)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+
+    mocker.patch(f"{module_path}.aiohttp.ClientSession", return_value=session)
+    mocker.patch(f"{module_path}.SettingsStorage.get", return_value=None)
+    mocker.patch(
+        f"{module_path}.DockerConfig",
+        return_value=SimpleNamespace(
+            get_basic_token=lambda _: "basic-token",
+            get_identity_token=lambda _: None,
+        ),
+    )
+    token = mocker.patch(
+        f"{module_path}.get_registry_bearer_token",
+        AsyncMock(return_value="tok"),
+    )
+
+    config = await fetch_remote_config_blob("ghcr.io/example/app:latest")
+
+    assert config["created"] == "2024-05-01T00:00:00Z"
+    token.assert_awaited_once()
+    assert token.await_args is not None
+    assert token.await_args.args[2:4] == ("example/app", "basic-token")
+    assert "Authorization" not in sent[0]
+    assert [h.get("Authorization") for h in sent[1:]] == ["Bearer tok", "Bearer tok"]
+
+
+@pytest.mark.asyncio
+async def test_registry_get_json_anonymous_429_without_credentials_raises():
+    throttled = _mock_json_response(429, {})
+    throttled.raise_for_status = MagicMock(side_effect=_too_many_requests())
+    session = MagicMock()
+    session.get = MagicMock(return_value=throttled)
+    session.head = MagicMock()
+
+    with pytest.raises(aiohttp.ClientResponseError):
+        await _registry_get_json(
+            session,
+            "https://ghcr.io/v2/example/app/manifests/latest",
+            {},
+            "example/app",
+            None,
+            True,
+            False,
+        )
+
+    session.head.assert_not_called()
+    assert session.get.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_registry_get_json_429_without_any_challenge_raises():
+    throttled = _mock_json_response(429, {})
+    throttled.raise_for_status = MagicMock(side_effect=_too_many_requests())
+    session = MagicMock()
+    session.get = MagicMock(return_value=throttled)
+    session.head = MagicMock(return_value=_mock_head_response(200))
+
+    with pytest.raises(aiohttp.ClientResponseError):
+        await _registry_get_json(
+            session,
+            "https://ghcr.io/v2/example/app/manifests/latest",
+            {},
+            "example/app",
+            "basic-token",
+            True,
+            False,
+        )
+
+    session.head.assert_called_once()
+    assert session.get.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_registry_get_json_authenticated_429_is_not_retried():
+    throttled = _mock_json_response(429, {})
+    throttled.raise_for_status = MagicMock(side_effect=_too_many_requests())
+    session = MagicMock()
+    session.get = MagicMock(return_value=throttled)
+    session.head = MagicMock()
+
+    with pytest.raises(aiohttp.ClientResponseError):
+        await _registry_get_json(
+            session,
+            "https://ghcr.io/v2/example/app/manifests/latest",
+            {"Authorization": "Bearer tok"},
+            "example/app",
+            "basic-token",
+            True,
+            False,
+        )
+
+    session.head.assert_not_called()
+    assert session.get.call_count == 1
+
+
+def _too_many_requests() -> aiohttp.ClientResponseError:
+    return aiohttp.ClientResponseError(
+        MagicMock(), (), status=429, message="Too Many Requests"
+    )
 
 
 def _image(

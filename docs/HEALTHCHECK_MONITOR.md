@@ -1,10 +1,12 @@
 # Healthcheck monitoring
 
-The app inspects Docker healthchecks on every enabled host. Containers without a healthcheck are skipped. It records status changes, can restart a failing container, sends notifications, and keeps a history.
+The app inspects Docker healthchecks on every enabled host. Containers without a healthcheck are skipped. Only a container whose runtime status is `running` is treated as a live probe. Docker keeps the last health status of a stopped, paused, or restarting container, so that retained value is ignored: counters and the notification latch reset, and no history row is written. A later start can send a recovery notification only after an unhealthy notification from the same run. The monitor records status changes, can restart a failing container, sends notifications, and keeps a history.
 
 ```mermaid
 flowchart TD
-  Tick[Scheduled run] --> Status{Status}
+  Tick[Scheduled run] --> Running{Runtime status running?}
+  Running -- no --> ResetRun[Reset counters and latch]
+  Running -- yes --> Status{Health status}
   Status -- unhealthy --> Count[Count consecutive failures]
   Count --> Ntfy{Notify threshold and not yet sent?}
   Ntfy -- yes --> Notify[Notify]
