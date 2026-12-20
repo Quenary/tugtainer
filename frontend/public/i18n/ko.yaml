@@ -372,16 +372,16 @@ SETTINGS:
       LINK: https://github.com/Quenary/tugtainer/blob/main/docs/NOTIFICATIONS.md
     HEALTH_MONITOR_N_TO_RESTART:
       LABEL: 재시작 전 Healthcheck 실패 횟수
-      HINT: 컨테이너 재시작을 시도하기 전 연속 Unhealthy 확인 횟수입니다. 0 미만이면 재시작하지 않습니다.
+      HINT: 컨테이너 재시작을 시도하기 전 연속 Unhealthy 확인 횟수입니다. 1 미만이면 재시작하지 않습니다.
     HEALTH_MONITOR_N_TO_NTFY:
       LABEL: 알림 전송 전 Healthcheck 실패 횟수
-      HINT: 알림을 전송하기 전 연속 Unhealthy 확인 횟수입니다. 0 미만이면 알림을 보내지 않습니다.
+      HINT: 알림을 전송하기 전 연속 Unhealthy 확인 횟수입니다. 1 미만이면 알림을 보내지 않습니다.
     HEALTH_MONITOR_RESTART_ATTEMPTS:
       LABEL: 최대 재시작 시도 횟수
       HINT: Unhealthy 컨테이너의 최대 재시작 시도 횟수입니다.
     HEALTH_MONITOR_HISTORY_DAYS:
       LABEL: Healthcheck 기록 보관 기간(일)
-      HINT: Healthcheck 확인 기록을 보관할 일수입니다. 0 미만이면 삭제하지 않고 영구 보관합니다.
+      HINT: Healthcheck 확인 기록을 보관할 일수입니다. 0 이하이면 삭제하지 않고 영구 보관합니다.
     SEND_TEST_NOTIFICATION: 테스트 알림 보내기
 
 HEALTH_HISTORY:

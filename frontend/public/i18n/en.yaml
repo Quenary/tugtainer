@@ -375,16 +375,16 @@ SETTINGS:
       LINK: https://github.com/Quenary/tugtainer/blob/main/docs/NOTIFICATIONS.md
     HEALTH_MONITOR_N_TO_RESTART:
       LABEL: Unhealthy checks before restart
-      HINT: Number of consecutive unhealthy checks before attempting container restart. Less than 0 — do not restart.
+      HINT: Number of consecutive unhealthy checks before attempting container restart. Less than 1 — do not restart.
     HEALTH_MONITOR_N_TO_NTFY:
       LABEL: Unhealthy checks before notification
-      HINT: Number of consecutive unhealthy checks before sending a notification. Less than 0 — do not send notifications.
+      HINT: Number of consecutive unhealthy checks before sending a notification. Less than 1 — do not send notifications.
     HEALTH_MONITOR_RESTART_ATTEMPTS:
       LABEL: Max restart attempts
       HINT: Maximum number of restart attempts for an unhealthy container.
     HEALTH_MONITOR_HISTORY_DAYS:
       LABEL: Healthcheck history retention, in days
-      HINT: Number of days to keep healthcheck history records. Less than 0 — keep indefinitely.
+      HINT: Number of days to keep healthcheck history records. 0 or less — keep indefinitely.
     SEND_TEST_NOTIFICATION: Send test notification
 
 HEALTH_HISTORY:

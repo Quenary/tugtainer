@@ -68,4 +68,4 @@ A separate template runs when health monitoring reports containers. The context 
 }
 ```
 
-`unhealthy` is sent once the notify threshold is reached. `healthy` is the recovery report, and only when an unhealthy notification was already sent for that container. A `starting` status is stored in history and is not part of this context. See [Healthcheck monitoring](./HEALTHCHECK_MONITOR.md).
+`unhealthy` is sent once the notify threshold is reached. `healthy` is the recovery report, and only when an unhealthy notification was already sent for that container during the current run. A `starting` status is stored in history and is not part of this context. See [Healthcheck monitoring](./HEALTHCHECK_MONITOR.md).

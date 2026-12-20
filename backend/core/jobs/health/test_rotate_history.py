@@ -27,10 +27,12 @@ async def test_rotate_health_history(mocker: MockerFixture):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("days", [0, -1])
 async def test_rotate_health_history_skips_non_positive_days(
     mocker: MockerFixture,
+    days: int,
 ) -> None:
-    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=-1)
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=days)
     session_maker = mocker.patch(f"{base_module}.async_session_maker")
 
     await rotate_health_history()

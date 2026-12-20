@@ -377,16 +377,16 @@ SETTINGS:
       LINK: https://github.com/Quenary/tugtainer/blob/main/docs/NOTIFICATIONS.md
     HEALTH_MONITOR_N_TO_RESTART:
       LABEL: Число сбоев Healthcheck до перезапуска
-      HINT: Количество последовательных Unhealthy-проверок перед попыткой перезапуска контейнера. Меньше 0 — не перезапускать.
+      HINT: Количество последовательных Unhealthy-проверок перед попыткой перезапуска контейнера. Меньше 1 — не перезапускать.
     HEALTH_MONITOR_N_TO_NTFY:
       LABEL: Число сбоев Healthcheck до уведомления
-      HINT: Количество последовательных Unhealthy-проверок перед отправкой уведомления. Меньше 0 — не отправлять.
+      HINT: Количество последовательных Unhealthy-проверок перед отправкой уведомления. Меньше 1 — не отправлять.
     HEALTH_MONITOR_RESTART_ATTEMPTS:
       LABEL: Максимум попыток перезапуска
       HINT: Максимальное количество попыток перезапуска Unhealthy контейнера.
     HEALTH_MONITOR_HISTORY_DAYS:
       LABEL: Срок хранения истории Healthcheck, дней
-      HINT: Количество дней хранения записей истории проверок Healthcheck. Меньше 0 — не удалять.
+      HINT: Количество дней хранения записей истории проверок Healthcheck. 0 или меньше — не удалять.
     SEND_TEST_NOTIFICATION: Отправить тестовое уведомление
 
 HEALTH_HISTORY:

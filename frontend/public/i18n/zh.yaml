@@ -364,16 +364,16 @@ SETTINGS:
       LINK: https://github.com/Quenary/tugtainer/blob/main/docs/NOTIFICATIONS.md
     HEALTH_MONITOR_N_TO_RESTART:
       LABEL: 重启前 Healthcheck 失败次数
-      HINT: 尝试重启容器前连续检测为 Unhealthy 的次数。小于 0 则不重启。
+      HINT: 尝试重启容器前连续检测为 Unhealthy 的次数。小于 1 则不重启。
     HEALTH_MONITOR_N_TO_NTFY:
       LABEL: 发送通知前 Healthcheck 失败次数
-      HINT: 发送通知前连续检测为 Unhealthy 的次数。小于 0 则不发送通知。
+      HINT: 发送通知前连续检测为 Unhealthy 的次数。小于 1 则不发送通知。
     HEALTH_MONITOR_RESTART_ATTEMPTS:
       LABEL: 最大重启尝试次数
       HINT: Unhealthy 容器的最大重启尝试次数。
     HEALTH_MONITOR_HISTORY_DAYS:
       LABEL: Healthcheck 历史保留天数
-      HINT: 保留 Healthcheck 历史记录的天数。小于 0 则永久保留。
+      HINT: 保留 Healthcheck 历史记录的天数。小于等于 0 则永久保留。
     SEND_TEST_NOTIFICATION: 发送测试通知
 
 HEALTH_HISTORY:
