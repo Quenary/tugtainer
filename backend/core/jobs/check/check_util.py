@@ -633,11 +633,23 @@ async def _registry_get_json(
 
     async with session.get(url, headers=attempt, ssl=ssl) as resp:
         logger.debug(resp)
-        if resp.status not in (401, 403):
+        # An anonymous request may be throttled before the registry asks for
+        # credentials; with credentials configured, authenticate instead.
+        throttled = (
+            resp.status == 429
+            and bool(basic_token or identity_token)
+            and "Authorization" not in attempt
+        )
+        if resp.status not in (401, 403) and not throttled:
             return await _read(resp), attempt
 
         logger.info(f"Registry responded with {resp.status}, trying auth")
         auth_header = resp.headers.get("WWW-Authenticate", "")
+        if throttled and not auth_header:
+            async with session.head(url, headers=attempt, ssl=ssl) as probe:
+                auth_header = probe.headers.get("WWW-Authenticate", "")
+            if not auth_header:
+                resp.raise_for_status()
         if "Bearer" in auth_header:
             bearer_token = await get_registry_bearer_token(
                 session,
