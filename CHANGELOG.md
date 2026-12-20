@@ -1,6 +1,20 @@
 # CHANGELOG
 
 
+## v2.1.2 (2026-12-20)
+
+### Bug Fixes
+
+- Ignore retained health of non-running containers
+  ([`75e58a6`](https://github.com/Quenary/tugtainer/commit/75e58a6dcc8179f0665931a2d4a41e3a573f243d))
+
+- Resolve repository tag when Config.Image is an image ID
+  ([`8f71709`](https://github.com/Quenary/tugtainer/commit/8f7170997efb6faecad5cbddeae898e2359293ae))
+
+- Show validation error for invalid password on setup
+  ([`342061a`](https://github.com/Quenary/tugtainer/commit/342061a0bd00491435a86137df051a05967b9f40))
+
+
 ## v2.1.1 (2026-12-03)
 
 ### Bug Fixes
@@ -13,6 +27,9 @@
 
 - Recreate dependents that share a replaced container namespace
   ([`a699f87`](https://github.com/Quenary/tugtainer/commit/a699f871db13953b1e036937fc59e6954dbb9bb6))
+
+- **backend**: Authenticate metadata fetch after an anonymous 429
+  ([`7381860`](https://github.com/Quenary/tugtainer/commit/73818600bf0954249d34d8bf1e6736213db03c32))
 
 - **backend**: Mark host update failed when a container fails
   ([`a18e38d`](https://github.com/Quenary/tugtainer/commit/a18e38dca129d3b56b0decf6d217b94f4142aa79))
