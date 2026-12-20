@@ -8,6 +8,10 @@ from backend.core.agent_client import AgentClient
 from backend.core.container_util.get_container_image_spec import (
     get_container_image_spec,
 )
+from backend.core.container_util.resolve_container_image_spec import (
+    is_image_id,
+    resolve_image_spec,
+)
 from backend.core.container_util.swarm_managed import swarm_managed_reason
 from backend.core.jobs.check.check_util import (
     assess_image_update,
@@ -91,7 +95,7 @@ async def run_check_container_job(
                 _slot(EJobStatus.DONE)
                 return result
 
-            image_spec: Final = get_container_image_spec(container)
+            image_spec = get_container_image_spec(container)
             if not image_spec:
                 logger.warning("Missing image spec. Exiting.")
                 _slot(EJobStatus.DONE, result)
@@ -110,6 +114,18 @@ async def run_check_container_job(
                     InspectImageRequestBodySchema(spec_or_id=image_spec)
                 )
             result.local_image = local_image
+            resolved_spec = resolve_image_spec(image_spec, local_image, image_id)
+            unresolved_id = resolved_spec is None and is_image_id(image_spec, image_id)
+            if resolved_spec:
+                if resolved_spec != image_spec:
+                    logger.info(f"Resolved image spec is {resolved_spec}")
+                image_spec = resolved_spec
+                result.image_spec = image_spec
+            elif unresolved_id:
+                logger.warning(
+                    "Image spec is an image ID and local inspect has no "
+                    "repository tag or digest"
+                )
 
             local_digests: Final[list[str]] = list(local_image.repo_digests or [])
             result.local_digests = local_digests
@@ -130,8 +146,10 @@ async def run_check_container_job(
 
             # pull image before digests
             # https://github.com/Quenary/tugtainer/issues/114
-            if not image_is_local_build(local_image) and SettingsStorage.get(
-                ESettingKey.PULL_BEFORE_CHECK
+            if (
+                not unresolved_id
+                and not image_is_local_build(local_image)
+                and SettingsStorage.get(ESettingKey.PULL_BEFORE_CHECK)
             ):
                 logger.info("Pulling image before remote digests")
                 remote_image: Final = await client.image.pull(
@@ -140,9 +158,14 @@ async def run_check_container_job(
                 result.remote_image = remote_image
                 await asyncio.sleep(jitter(delay))
 
-            remote_digests, update_known = await assess_image_update(
-                image_spec, local_image, local_digests
-            )
+            remote_digests: list[str]
+            update_known: bool | None
+            if unresolved_id:
+                remote_digests, update_known = [], None
+            else:
+                remote_digests, update_known = await assess_image_update(
+                    image_spec, local_image, local_digests
+                )
             result.remote_digests = remote_digests
             logger.info(f"Remote digests is {remote_digests}")
             result.current_version = get_version_from_labels(

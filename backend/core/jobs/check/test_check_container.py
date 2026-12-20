@@ -213,6 +213,127 @@ async def test_check_container_digest_outcome(
     tracker.set_container.assert_called_with("web", EJobStatus.DONE, result)
 
 
+IMAGE_ID = "sha256:61c85c01de8f04200a01a42dadf9a23ff9961ee37bb12fdb6d6634034e4cb902"
+PORTAINER_DIGEST = (
+    "portainer/portainer-ce@sha256:"
+    "18616fff2998f8ca0e8ebe7f028658ae1682859cf43f212f81a849c1093ad639"
+)
+
+
+@pytest.mark.asyncio
+async def test_check_container_resolves_image_id_from_repo_tags(
+    mocker: MockerFixture,
+) -> None:
+    client = MagicMock()
+    client.image.inspect = AsyncMock(
+        return_value=_local_image(
+            [PORTAINER_DIGEST],
+            tags=[
+                "portainer/portainer-ce:latest",
+                "portainer/portainer-ce:lts",
+                "portainer/portainer-ce:sts",
+                "portainer/portainer-ce:2.45.6",
+            ],
+        )
+    )
+    tracker = MagicMock()
+    patch_async_session(mocker, base_module, _session(None))
+    mocker.patch(f"{base_module}.asyncio.sleep", new=AsyncMock())
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=0)
+    assess = mocker.patch(
+        f"{base_module}.assess_image_update",
+        new=AsyncMock(return_value=(["sha256:same"], False)),
+    )
+    mocker.patch(f"{base_module}.insert_or_update_container", new=AsyncMock())
+    container = _container(image=IMAGE_ID)
+    container.image = IMAGE_ID
+
+    result = await run_check_container_job(
+        client,
+        SimpleNamespace(id=1, name="host"),  # type: ignore[arg-type]
+        container,
+        tracker=tracker,
+    )
+
+    assess.assert_awaited_once()
+    assert assess.await_args.args[0] == "portainer/portainer-ce:lts"
+    assert result.image_spec == "portainer/portainer-ce:lts"
+    assert result.result == "not_available"
+
+
+@pytest.mark.asyncio
+async def test_check_container_pulls_resolved_tag_before_check(
+    mocker: MockerFixture,
+) -> None:
+    client = MagicMock()
+    local = _local_image(
+        [PORTAINER_DIGEST],
+        tags=[
+            "portainer/portainer-ce:latest",
+            "portainer/portainer-ce:lts",
+        ],
+    )
+    client.image.inspect = AsyncMock(return_value=local)
+    client.image.pull = AsyncMock(return_value=local)
+    tracker = MagicMock()
+    patch_async_session(mocker, base_module, _session(None))
+    mocker.patch(f"{base_module}.asyncio.sleep", new=AsyncMock())
+
+    def settings(key: ESettingKey) -> bool | int:
+        if key == ESettingKey.PULL_BEFORE_CHECK:
+            return True
+        return 0
+
+    mocker.patch(f"{base_module}.SettingsStorage.get", side_effect=settings)
+    mocker.patch(
+        f"{base_module}.assess_image_update",
+        new=AsyncMock(return_value=(["sha256:same"], False)),
+    )
+    mocker.patch(f"{base_module}.insert_or_update_container", new=AsyncMock())
+    container = _container(image=IMAGE_ID)
+    container.image = IMAGE_ID
+
+    await run_check_container_job(
+        client,
+        SimpleNamespace(id=1, name="host"),  # type: ignore[arg-type]
+        container,
+        tracker=tracker,
+    )
+
+    pulled = client.image.pull.await_args.args[0]
+    assert pulled.image == "portainer/portainer-ce:lts"
+
+
+@pytest.mark.asyncio
+async def test_check_container_skips_unresolved_image_id(
+    mocker: MockerFixture,
+) -> None:
+    client = MagicMock()
+    client.image.inspect = AsyncMock(return_value=_local_image([]))
+    client.image.pull = AsyncMock()
+    tracker = MagicMock()
+    db = SimpleNamespace(update_available=True, remote_digests=["sha256:old"])
+    patch_async_session(mocker, base_module, _session(db))
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=0)
+    assess = mocker.patch(f"{base_module}.assess_image_update", new=AsyncMock())
+    insert = mocker.patch(f"{base_module}.insert_or_update_container", new=AsyncMock())
+    container = _container(image=IMAGE_ID)
+    container.image = IMAGE_ID
+
+    result = await run_check_container_job(
+        client,
+        SimpleNamespace(id=1, name="host"),  # type: ignore[arg-type]
+        container,
+        tracker=tracker,
+    )
+
+    assess.assert_not_called()
+    client.image.pull.assert_not_called()
+    assert result.result is None
+    assert insert.await_args.args[3]["update_available"] is True
+    tracker.set_container.assert_called_with("web", EJobStatus.DONE, result)
+
+
 @pytest.mark.asyncio
 async def test_check_container_records_error_slot(mocker: MockerFixture) -> None:
     client = MagicMock()

@@ -3,8 +3,17 @@ import type { ContainerListItem } from '../shared/types/containers.types';
 import { jobResults } from '../shared/types/jobs.types';
 import { test as authTest } from '../fixtures/auth-request.fixture';
 import { test as outdatedAlpineContainerTest } from '../fixtures/outdated-alpine-container.fixture';
-import { dockerHubRef, getDocker } from '../shared/util/docker.util';
-import { replacePublishedTag } from '../shared/util/registry.util';
+import {
+  dockerHubRef,
+  getDocker,
+  removeContainerIfExists,
+  removeImageTagIfExists,
+} from '../shared/util/docker.util';
+import {
+  imageName,
+  publishCommitted,
+  replacePublishedTag,
+} from '../shared/util/registry.util';
 import { getEnabledHost } from './hosts.util';
 import { watchHostJobs } from './progress.util';
 import { startRegistryContainer } from './registry-container.util';
@@ -159,6 +168,42 @@ test.describe('check container update availability', () => {
     } finally {
       await pinned.cleanup();
       await published.cleanup();
+    }
+  });
+
+  test('resolves a container created from an image id', async ({
+    authorizedRequest: request,
+  }, testInfo) => {
+    await allowLocalRegistry(request);
+    const host = await getEnabledHost(request);
+    const docker = getDocker();
+    const suffix = `image-id-${testInfo.workerIndex}-${testInfo.parallelIndex}`;
+    const image = imageName(`tugtainer-test/${suffix}`, 'app');
+    const name = `tugtainer-test-${suffix}`;
+    await publishCommitted(docker, 'alpine:3.20', image);
+    const imageInfo = await docker.getImage(image).inspect();
+    await docker.createContainer({
+      Image: imageInfo.Id,
+      name,
+      Cmd: ['sleep', 'infinity'],
+      Labels: { 'dev.quenary.tugtainer.test': 'image-id' },
+    });
+    const created = docker.getContainer(name);
+    try {
+      await created.start();
+
+      const watch = await watchHostJobs(request, host.id);
+      const checkRes = await request.post(
+        `/api/containers/check/${host.id}/${name}`,
+      );
+      expect(checkRes.ok(), await checkRes.text()).toBeTruthy();
+      const state = await watch.waitUntilSettled({ names: [name] });
+      const item = jobResults(state, [name])[0];
+      expect(item?.image_spec).toBe(image);
+      expect(item?.result).toBe('not_available');
+    } finally {
+      await removeContainerIfExists(docker, name);
+      await removeImageTagIfExists(docker, image);
     }
   });
 

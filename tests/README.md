@@ -127,6 +127,9 @@ upgrading.
   `dev.quenary.tugtainer.prune=<suffix>`, so a dangling prune and a
   `prune_all` prune do not delete alpine or registry images used by other
   tests.
+- `integration/check-container.spec.ts` also creates a container from a local
+  image ID. The check resolves a repository tag from the image's `RepoTags`
+  instead of treating the ID as a Hub repository.
 - Registry scenarios push to `registry:2` on `localhost:5000`. The daemon
   pulls that name from the published port. The app container forwards its own
   `localhost:5000` to the registry service so digest checks use the same name.
@@ -162,6 +165,9 @@ do not init Swarm, so those specs skip there. Swarm behavior does not depend
 on API 1.43.
 
 ## CI
+
+The Tests workflow starts on pull requests and on manual dispatch. Push to
+`main` runs the same jobs through Semantic Release before a release.
 
 One matrix runs `scripts/run-suite.sh` three times: the current engine with
 Swarm, Docker 24 without it, and rootful Podman without it. Compose builds

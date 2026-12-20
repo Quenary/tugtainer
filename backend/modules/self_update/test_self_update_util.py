@@ -394,6 +394,75 @@ class TestStartSelfUpdate:
         client.container.start.assert_awaited_once_with("tugtainer-self-update")
 
     @pytest.mark.asyncio
+    async def test_resolves_image_id_before_pull(
+        self, client: AsyncMock, mocker: MockerFixture, work_dir: Path
+    ) -> None:
+        image_id = (
+            "sha256:61c85c01de8f04200a01a42dadf9a23ff9961ee37bb12fdb6d6634034e4cb902"
+        )
+        container = _container()
+        container.image = image_id
+        assert container.config is not None
+        container.config.image = image_id
+        client.image.inspect = AsyncMock(
+            return_value=ImageInspectResult.model_validate(
+                {
+                    "id": image_id,
+                    "repo_tags": [
+                        "ghcr.io/quenary/tugtainer:latest",
+                        "ghcr.io/quenary/tugtainer:1",
+                    ],
+                    "repo_digests": [
+                        "ghcr.io/quenary/tugtainer@sha256:"
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    ],
+                    "config": {},
+                }
+            )
+        )
+        host = SimpleNamespace(id=1, name="local", container_hc_timeout=90)
+        mocker.patch(
+            f"{base_module}.find_self",
+            new=AsyncMock(return_value=(host, client, container)),
+        )
+
+        await start_self_update()
+
+        pulled = client.image.pull.await_args.args[0]
+        assert pulled.image == "ghcr.io/quenary/tugtainer:latest"
+        plan = SelfUpdatePlan.model_validate_json(
+            (work_dir / SELF_UPDATE_PLAN_FILE).read_text()
+        )
+        assert plan.create.image == "ghcr.io/quenary/tugtainer:latest"
+
+    @pytest.mark.asyncio
+    async def test_refuses_unresolved_image_id(
+        self, client: AsyncMock, mocker: MockerFixture
+    ) -> None:
+        image_id = (
+            "sha256:61c85c01de8f04200a01a42dadf9a23ff9961ee37bb12fdb6d6634034e4cb902"
+        )
+        container = _container()
+        container.image = image_id
+        assert container.config is not None
+        container.config.image = image_id
+        client.image.inspect = AsyncMock(
+            return_value=ImageInspectResult.model_validate(
+                {"id": image_id, "repo_tags": [], "repo_digests": [], "config": {}}
+            )
+        )
+        host = SimpleNamespace(id=1, name="local", container_hc_timeout=90)
+        mocker.patch(
+            f"{base_module}.find_self",
+            new=AsyncMock(return_value=(host, client, container)),
+        )
+
+        with pytest.raises(TugSelfUpdateError, match="Cannot get the image"):
+            await start_self_update()
+
+        client.image.pull.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_helper_connects_secondary_networks_before_start(
         self, client: AsyncMock, mocker: MockerFixture
     ) -> None:

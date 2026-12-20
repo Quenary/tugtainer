@@ -21,6 +21,10 @@ from backend.core.container_util.container_config import (
 from backend.core.container_util.get_container_image_spec import (
     get_container_image_spec,
 )
+from backend.core.container_util.resolve_container_image_spec import (
+    is_image_id,
+    resolve_image_spec,
+)
 from backend.core.container_util.systemd_managed import systemd_managed_reason
 from backend.core.jobs.jobs_coordinator import host_job_coordinator
 from backend.core.jobs.update.update_util import get_container_healthcheck_timeout
@@ -332,14 +336,19 @@ async def _launch_helper() -> SelfUpdateState:
     if managed:
         raise TugSelfUpdateError(f"Container {name} {managed}")
 
-    image_spec: Final = get_container_image_spec(container)
+    image_spec = get_container_image_spec(container)
     if not image_spec or not container.image:
         raise TugSelfUpdateError("Cannot get the image of this app")
 
-    logger.info(f"Pulling {image_spec}")
     local_image = await client.image.inspect(
         InspectImageRequestBodySchema(spec_or_id=container.image)
     )
+    resolved_spec = resolve_image_spec(image_spec, local_image, container.image)
+    if not resolved_spec:
+        raise TugSelfUpdateError("Cannot get the image of this app")
+    image_spec = resolved_spec
+
+    logger.info(f"Pulling {image_spec}")
     remote_image = await client.image.pull(PullImageRequestBodySchema(image=image_spec))
     if not remote_image.id or remote_image.id == container.image:
         raise TugSelfUpdateError(f"No newer image for {image_spec}")
@@ -349,6 +358,11 @@ async def _launch_helper() -> SelfUpdateState:
         container, local_image, docker_version
     )
     config = diff_container_config_with_image(config, remote_image)
+    original_spec = get_container_image_spec(container)
+    if original_spec and is_image_id(original_spec, container.image):
+        # The helper creates from plan.create.image. An image ID would keep
+        # the previous local image after the resolved tag was pulled.
+        config.image = image_spec
     capabilities = RuntimeCapabilities.from_version(docker_version)
     try:
         build_create_request(config, capabilities=capabilities)
