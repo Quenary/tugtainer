@@ -51,6 +51,13 @@ describe('AuthRegisterComponent', () => {
       expect(authApiServiceMock.setPassword).not.toHaveBeenCalled();
     });
 
+    it('marks the fields as touched so errors become visible', () => {
+      component['form'].controls.password.setValue('short');
+      component['onSubmit']();
+
+      expect(component['form'].controls.password.touched).toBe(true);
+    });
+
     it('sends the setup code with the password', () => {
       fillForm();
       component['onSubmit']();

@@ -81,6 +81,7 @@ AUTH:
     - 至少一个小写字母
     - 至少一个大写字母
     - 至少一个数字
+  PASSWORD_INVALID: 密码长度须为 8–64 个字符，并包含小写字母、大写字母和数字。
   SIGNIN_WITH_OIDC: 使用 OIDC 登录
   SETUP_CODE: 设置码
   SETUP_HINT: 一次性设置码已写入容器日志，有效期为 5 分钟。如果已过期，请重启容器。

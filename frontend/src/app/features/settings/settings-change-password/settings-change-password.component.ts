@@ -42,6 +42,7 @@ export class SettingsChangePasswordComponent {
 
   protected onSubmit(): void {
     if (this.form.invalid) {
+      this.form.markAllAsTouched();
       return;
     }
     this.form.markAsPristine();
