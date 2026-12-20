@@ -34,6 +34,8 @@ AI tools may assist, but the human author is responsible for every change. Commi
 - Ensure all tests pass before submitting changes
 - Ensure lint and typechecks pass before submitting changes
 - Application tests (system / integration / e2e) live in [/tests](/tests); see [/tests/README.md](/tests/README.md)
+- CI runs these checks on pull requests and on manual dispatch of the Tests workflow
+- Push to `main` starts Semantic Release, which runs the same checks first and releases only after they succeed
 
 ```bash
 # Python lint, format, types
