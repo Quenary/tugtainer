@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 import pytest
@@ -641,6 +642,39 @@ async def test_get_registry_bearer_token_sends_basic_without_redirects():
     assert kwargs["headers"]["Authorization"] == "Basic secret"
     assert kwargs["ssl"] is True
     assert session.get.call_args.args[0].startswith("https://auth.docker.io/token?")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "auth_header, scope",
+    [
+        (
+            'Bearer realm="https://auth.example/token", service="registry", '
+            'scope="repository:team/app:pull"',
+            "repository:team/app:pull",
+        ),
+        (
+            'Bearer realm="https://auth.example/token",service="registry",'
+            'scope="repository:team/app:pull,push"',
+            "repository:team/app:pull,push",
+        ),
+        (
+            "Bearer realm=https://auth.example/token,service=registry",
+            "repository:team/app:pull",
+        ),
+    ],
+    ids=["space_after_comma", "comma_in_scope", "unquoted"],
+)
+async def test_get_registry_bearer_token_reads_challenge(auth_header, scope):
+    session = MagicMock()
+    session.get = MagicMock(return_value=_mock_token_response("tok"))
+
+    result = await get_registry_bearer_token(session, auth_header, "team/app")
+
+    assert result == "tok"
+    url = urlparse(session.get.call_args.args[0])
+    assert url.netloc == "auth.example"
+    assert parse_qs(url.query) == {"service": ["registry"], "scope": [scope]}
 
 
 @pytest.mark.asyncio
