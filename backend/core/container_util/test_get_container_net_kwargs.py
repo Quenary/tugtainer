@@ -1,3 +1,5 @@
+import pytest
+
 from backend.core.container_util.get_container_net_kwargs import (
     get_container_net_kwargs,
 )
@@ -220,3 +222,23 @@ def test_legacy_host_config_links_still_used_without_endpoint_links():
     kwargs, _ = get_container_net_kwargs(container)
 
     assert kwargs["link"] == ["/db:/app/database"]
+
+
+@pytest.mark.parametrize(
+    ("hostname", "expected"),
+    [
+        ("0db4cafe1234", None),
+        ("0db4cafe1234" + "0" * 52, None),
+        ("db", "db"),
+        ("cafe", "cafe"),
+        ("0db4", "0db4"),
+    ],
+)
+def test_only_the_generated_hostname_is_dropped(hostname: str, expected: str | None):
+    container = _container(networks={"app_net": NetworkInspectResult()})
+    container.id = "0db4cafe1234" + "0" * 52
+    container.config = ContainerConfig(hostname=hostname)
+
+    kwargs, _ = get_container_net_kwargs(container)
+
+    assert kwargs["hostname"] == expected

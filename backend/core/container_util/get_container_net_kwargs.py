@@ -135,8 +135,9 @@ def get_container_net_kwargs(
     elif NETWORK_MODE:
         NETWORKS = [NETWORK_MODE]
 
-    # Do not preserve generated hostname
-    if HOSTNAME and HOSTNAME in ID:
+    # Do not preserve generated hostname, which is the short container id.
+    # A substring match would also drop names such as "db" or "cafe".
+    if HOSTNAME and HOSTNAME in (ID[:12], ID):
         HOSTNAME = None
 
     # Remove unsupported values
