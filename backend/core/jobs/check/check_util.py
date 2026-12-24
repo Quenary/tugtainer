@@ -306,6 +306,10 @@ def _validate_bearer_realm(realm: str, insecure: bool) -> None:
         raise ValueError("HTTP Bearer realm is only allowed for insecure registries")
 
 
+# A quoted value may contain commas, e.g. scope="repository:app:pull,push".
+_AUTH_PARAM_RE: Final = re.compile(r'(\w+)\s*=\s*(?:"([^"]*)"|([^\s,"]+))')
+
+
 async def get_registry_bearer_token(
     session: aiohttp.ClientSession,
     auth_header: str,
@@ -328,8 +332,10 @@ async def get_registry_bearer_token(
     :return: token
     """
 
-    parts = auth_header.replace("Bearer ", "")
-    items = dict(item.split("=", 1) for item in parts.replace('"', "").split(","))
+    items: dict[str, str] = {}
+    challenge = auth_header.partition("Bearer")[2]
+    for key, quoted, bare in _AUTH_PARAM_RE.findall(challenge):
+        items.setdefault(key.lower(), quoted or bare)
 
     realm = items.get("realm")
     if not realm:
