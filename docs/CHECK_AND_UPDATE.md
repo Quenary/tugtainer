@@ -25,7 +25,7 @@ An image reference may include a registry port (`localhost:5000/app:tag`) or a d
 
 `Config.Image` is the reference used when the container was created. Docker stores that value as given, so it can be a bare image ID (`sha256:…`) after a create or recreate by ID. The local image ID is not a registry digest. When `Config.Image` is an image ID, including a short prefix of that ID, the check inspects the running image and uses a `name:tag` from `RepoTags`. A floating channel such as `lts` or `stable` is preferred first. Variant tags `alpine`, `slim`, and `perl` rank above `latest`, and `latest` is used only when no channel or variant tag remains. A version pin is used only when no floating tag remains. If the image has no tags, the repository comes from `RepoDigests` and the default tag is `latest`. An ID with neither tags nor digests is not sent to the registry; the previous availability is kept. Update and self-update pull and recreate with that same resolved tag. Podman keeps the image name in `Config.Image`, so this fallback runs there only when that name is also an ID.
 
-A failed registry lookup does not mark the container up to date. `result` stays empty and the stored availability is left as it was.
+A failed registry lookup does not mark the container up to date. `result` stays empty, and the stored availability and remote digest are left as they were.
 
 When the digests differ, the app also resolves a version and a build time for the pending image. An up-to-date container makes no extra registry request. The version comes from `org.opencontainers.image.version`, then `org.label-schema.version`. It is a publisher hint, with the same limits as [previous image](#previous-image). The build time is the image `created` field. The container card shows both. Tables keep the "Update available" tag and put the version in its tooltip.
 
@@ -71,7 +71,7 @@ Container recreation sends the Engine API create body:
 
 ## Update delay
 
-`DELAY_UPDATE_FOR` (seconds, default `0`) waits after a new digest is detected before a scheduled update applies it. A per-container `delay_update_for` replaces the global value when set. The clock starts at the last digest change. If that time was never recorded, the wait is not applied. A manual update does not wait. Check notifications are not delayed. Scheduled Swarm service updates use the global value only. They have no per-service override.
+`DELAY_UPDATE_FOR` (seconds, default `0`) waits after a new digest is detected before a scheduled update applies it. A per-container `delay_update_for` replaces the global value when set. The clock starts at the last digest change. A failed lookup does not restart it, and a new digest starts it even when the image could not be compared yet. If that time was never recorded, the wait is not applied. A manual update does not wait. Check notifications are not delayed. Scheduled Swarm service updates use the global value only. They have no per-service override.
 
 ## Previous image
 

@@ -209,14 +209,16 @@ async def run_check_container_job(
                 "update_available": update_available,
                 "checked_at": now(),
                 "local_digests": local_digests,
-                "remote_digests": remote_digests,
                 "image_id": str(image_id),
             }
-            # Record when remote digests last changed; never clear this field.
-            if result_lit is not None and (
-                not c_db or c_db.remote_digests != remote_digests
-            ):
-                result_db["remote_digests_changed_at"] = now()
+            # A check that read no digest keeps the stored one. Otherwise the
+            # next check would take the same digest for a new one.
+            if remote_digests:
+                result_db["remote_digests"] = remote_digests
+                # Record when remote digests last changed; never clear this field.
+                # A new digest counts even if its image could not be compared yet.
+                if not c_db or c_db.remote_digests != remote_digests:
+                    result_db["remote_digests_changed_at"] = now()
             await insert_or_update_container(
                 session, host.id, str(container.name), result_db
             )
