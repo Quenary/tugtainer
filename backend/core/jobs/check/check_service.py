@@ -214,9 +214,13 @@ async def run_check_service_job(
             s_db.update_available = update_available
             s_db.checked_at = now()
             s_db.local_digests = local_digests
-            s_db.remote_digests = remote_digests
-            if result_lit is not None and previous_remote != list(remote_digests):
-                s_db.remote_digests_changed_at = now()
+            # A check that read no digest keeps the stored one. Otherwise the
+            # next check would take the same digest for a new one.
+            if remote_digests:
+                s_db.remote_digests = remote_digests
+                # A new digest counts even if its image could not be compared yet.
+                if previous_remote != list(remote_digests):
+                    s_db.remote_digests_changed_at = now()
             if local_image and local_image.id:
                 s_db.image_id = str(local_image.id)
 

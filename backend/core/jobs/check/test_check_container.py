@@ -1,3 +1,4 @@
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -211,6 +212,76 @@ async def test_check_container_digest_outcome(
     assert result.result == expected
     assert insert.await_args.args[3]["update_available"] is update_available
     tracker.set_container.assert_called_with("web", EJobStatus.DONE, result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("assessments", "expected_digests", "delay_restarted"),
+    [
+        pytest.param(
+            [([], None), (["sha256:pending"], True)],
+            ["sha256:pending"],
+            False,
+            id="failed lookup, then the pending digest again",
+        ),
+        pytest.param(
+            [(["sha256:new"], None)],
+            ["sha256:new"],
+            True,
+            id="new digest whose image config could not be read",
+        ),
+        pytest.param(
+            [(["sha256:pending"], None)],
+            ["sha256:pending"],
+            False,
+            id="pending digest whose image config could not be read",
+        ),
+        pytest.param(
+            [(["sha256:new"], True)],
+            ["sha256:new"],
+            True,
+            id="new digest",
+        ),
+    ],
+)
+async def test_check_container_update_delay_follows_the_digest(
+    mocker: MockerFixture,
+    assessments: list[tuple[list[str], bool | None]],
+    expected_digests: list[str],
+    delay_restarted: bool,
+) -> None:
+    client = MagicMock()
+    client.image.inspect = AsyncMock(return_value=_local_image(["nginx@sha256:local"]))
+    detected = datetime(2024, 5, 1)
+    c_db = SimpleNamespace(
+        update_available=True,
+        remote_digests=["sha256:pending"],
+        remote_digests_changed_at=detected,
+    )
+    session = _session(c_db)
+    session.commit = AsyncMock()
+    session.refresh = AsyncMock()
+    patch_async_session(mocker, base_module, session)
+    mocker.patch(f"{base_module}.asyncio.sleep", new=AsyncMock())
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=0)
+    mocker.patch(
+        f"{base_module}.assess_image_update",
+        new=AsyncMock(side_effect=assessments),
+    )
+    mocker.patch(
+        f"{base_module}.cache_available_image_metadata",
+        new=AsyncMock(return_value=None),
+    )
+
+    for _ in assessments:
+        await run_check_container_job(
+            client,
+            SimpleNamespace(id=1, name="host"),  # type: ignore[arg-type]
+            _container(),
+        )
+
+    assert c_db.remote_digests == expected_digests
+    assert (c_db.remote_digests_changed_at > detected) is delay_restarted
 
 
 IMAGE_ID = "sha256:61c85c01de8f04200a01a42dadf9a23ff9961ee37bb12fdb6d6634034e4cb902"

@@ -105,6 +105,60 @@ async def test_check_service_local_image_digest_outcome(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("assessments", "expected_digests", "delay_restarted"),
+    [
+        pytest.param(
+            [([], None), (["sha256:pending"], True)],
+            ["sha256:pending"],
+            False,
+            id="failed lookup, then the pending digest again",
+        ),
+        pytest.param(
+            [(["sha256:new"], None)],
+            ["sha256:new"],
+            True,
+            id="new digest whose image config could not be read",
+        ),
+    ],
+)
+async def test_check_service_update_delay_follows_the_digest(
+    mocker: MockerFixture,
+    mock_session: MagicMock,
+    assessments: list[tuple[list[str], bool | None]],
+    expected_digests: list[str],
+    delay_restarted: bool,
+):
+    client = MagicMock()
+    local_img = MagicMock()
+    local_img.id = "sha256:local123"
+    local_img.repo_digests = ["nginx@sha256:local"]
+    client.image.inspect = AsyncMock(return_value=local_img)
+    detected = datetime(2024, 5, 1)
+    s_db = SimpleNamespace(
+        update_available=True,
+        remote_digests=["sha256:pending"],
+        remote_digests_changed_at=detected,
+    )
+    mock_session.execute.return_value.scalar_one_or_none.return_value = s_db
+    mocker.patch(
+        f"{base_module}.assess_image_update",
+        AsyncMock(side_effect=assessments),
+    )
+    mocker.patch(f"{base_module}.SettingsStorage.get", return_value=0)
+
+    for _ in assessments:
+        await run_check_service_job(
+            client,
+            SimpleNamespace(id=1, name="test-host"),  # type: ignore[arg-type]
+            make_service(name="web", image="nginx:alpine"),
+        )
+
+    assert s_db.remote_digests == expected_digests
+    assert (s_db.remote_digests_changed_at > detected) is delay_restarted
+
+
+@pytest.mark.asyncio
 async def test_check_service_records_resolved_available_version(
     mocker: MockerFixture, mock_session: MagicMock
 ):
